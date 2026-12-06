@@ -127,17 +127,23 @@ async function login(db,req){
  await db.prepare('DELETE FROM login_failures WHERE email=?').bind(key).run();return json(await makeSession(db,u));
 }
 async function snapshot(db,user){
- let people,tasks;
- if(user.role==='admin'){
-  people=(await db.prepare('SELECT id,user_id,name,email,phone,role,invite_code,active,created_at,updated_at FROM people WHERE is_superadmin=0 ORDER BY name').all()).results;
-  tasks=(await db.prepare('SELECT * FROM tasks ORDER BY due_at').all()).results;
- }else{
-  people=(await db.prepare("SELECT id,user_id,name,email,phone,CASE WHEN is_superadmin=1 THEN 'superadmin' ELSE role END AS role,active,created_at,updated_at FROM people WHERE id=?").bind(user.person_id).all()).results;
-  tasks=(await db.prepare('SELECT * FROM tasks WHERE employee_id=? ORDER BY due_at').bind(user.person_id).all()).results;
- }
- return json({people:people.map(publicPerson),tasks});
+ // Directory visible to every logged-in member: names/roles only for colleagues.
+ // Personal contact details and login IDs remain private from other employees.
+ const allPeople=(await db.prepare("SELECT id,user_id,name,email,phone,role,is_superadmin,active,created_at,updated_at FROM people WHERE active=1 ORDER BY name").all()).results;
+ const people=allPeople.map(p=>{
+  const role=p.is_superadmin?'superadmin':p.role;
+  const own=p.id===user.person_id;
+  const maySeeContacts=own||user.role==='superadmin'||(user.role==='admin'&&role==='employee');
+  return {id:p.id,name:p.name,role,active:p.active,
+   email:maySeeContacts?publicEmail(p.email):'',phone:maySeeContacts?p.phone||'':'',
+   user_id:maySeeContacts?p.user_id:null,created_at:p.created_at,updated_at:p.updated_at};
+ });
+ const tasks=(user.role==='admin'||user.role==='superadmin')
+  ?(await db.prepare('SELECT * FROM tasks ORDER BY due_at').all()).results
+  :(await db.prepare('SELECT * FROM tasks WHERE employee_id=? OR created_by=? ORDER BY due_at').bind(user.person_id,user.person_id).all()).results;
+ return json({people,tasks});
 }
-async function operate(db,user,req){const b=await readBody(req),op=b.op||{},type=op.type;const admin=user.role==='admin';const stamp=now();
+async function operate(db,user,req){const b=await readBody(req),op=b.op||{},type=op.type;const admin=user.role==='admin'||user.role==='superadmin';const stamp=now();
  if(type==='person_upsert'){
   if(!admin)return fail('Administrateur requis.',403);
   const p=op.person||{},id=String(p.id||''),name=safeText(p.name,100);
@@ -152,10 +158,25 @@ async function operate(db,user,req){const b=await readBody(req),op=b.op||{},type
   return json(inviteResult(token,{...contact,name},'employee'),201);
  }
  if(type==='task_upsert'){
-  if(!admin)return fail('Administrateur requis.',403);const t=op.task||{};const id=String(t.id||'');if(!id)return fail('Identifiant manquant.');const old=await db.prepare('SELECT id FROM tasks WHERE id=?').bind(id).first();if(old)return json({ok:true});const v=validateTask(t);const person=await db.prepare("SELECT id FROM people WHERE id=? AND role='employee' AND active=1").bind(v.employee_id).first();if(!person)return fail('Employé introuvable.',404);await db.prepare(`INSERT INTO tasks(id,title,description,employee_id,due_at,priority,bonus_amount,bonus_before,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`).bind(id,v.title,v.description,v.employee_id,v.due_at,v.priority,v.bonus_amount,v.bonus_before,'todo',stamp,stamp).run();return json({ok:true});}
+  const t=op.task||{},id=String(t.id||'');
+  if(!id||id.length>100)return fail('Identifiant manquant ou invalide.');
+  const old=await db.prepare('SELECT id,created_by FROM tasks WHERE id=?').bind(id).first();
+  if(old){if(old.created_by===user.person_id||admin)return json({ok:true,existing:true});return fail('Identifiant de tâche déjà utilisé.',409);}
+  const v=validateTask(t);
+  const assignee=await db.prepare('SELECT id,role,is_superadmin FROM people WHERE id=? AND active=1').bind(v.employee_id).first();
+  if(!assignee)return fail('Destinataire introuvable ou désactivé.',404);
+  if(v.bonus_amount>0 && (!admin||assignee.role!=='employee'||assignee.is_superadmin))return fail('Les primes sont réservées aux tâches des employés et aux administrateurs.',403);
+  await db.prepare(`INSERT INTO tasks(id,title,description,employee_id,created_by,due_at,priority,bonus_amount,bonus_before,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
+   .bind(id,v.title,v.description,v.employee_id,user.person_id,v.due_at,v.priority,v.bonus_amount,v.bonus_before,'todo',stamp,stamp).run();
+  return json({ok:true});}
  if(type==='task_patch'){
-  if(!admin)return fail('Administrateur requis.',403);const id=String(op.id||op.task?.id||'');const patch=op.patch||op.task||{};const t=await db.prepare('SELECT * FROM tasks WHERE id=?').bind(id).first();if(!t)return fail('Tâche introuvable.',404);
-  const v=validateTask({...t,...patch});const person=await db.prepare("SELECT id FROM people WHERE id=? AND role='employee' AND active=1").bind(v.employee_id).first();if(!person)return fail('Employé invalide.',404);
+  const id=String(op.id||op.task?.id||''),patch=op.patch||op.task||{};
+  const t=await db.prepare('SELECT * FROM tasks WHERE id=?').bind(id).first();if(!t)return fail('Tâche introuvable.',404);
+  const requesterReview=!admin&&t.created_by===user.person_id&&Number(t.bonus_amount)===0&&t.employee_id!==user.person_id;
+  if(!admin&&!requesterReview)return fail('Modification non autorisée.',403);
+  if(requesterReview && (Object.keys(patch).some(k=>!['status','admin_note'].includes(k))||!['approved','changes_requested'].includes(patch.status)))return fail('Le demandeur peut seulement valider ou demander une correction.',403);
+  const v=validateTask({...t,...patch});const person=await db.prepare('SELECT id,role,is_superadmin FROM people WHERE id=? AND active=1').bind(v.employee_id).first();if(!person)return fail('Destinataire invalide.',404);
+  if(v.bonus_amount>0&&(person.role!=='employee'||person.is_superadmin))return fail('Prime réservée à un employé.',403);
   const reassign=v.employee_id!==t.employee_id;let status=t.status, submitted_at=t.submitted_at,client_submitted_at=t.client_submitted_at,employee_note=t.employee_note,admin_note=t.admin_note,approved_at=t.approved_at,bonus_awarded=t.bonus_awarded,bonus_override=t.bonus_override;
   if(reassign){status='todo';submitted_at=null;client_submitted_at=null;employee_note='';admin_note='';approved_at=null;bonus_awarded=0;bonus_override=0;}
   else if(patch.status==='approved'){
@@ -212,7 +233,7 @@ export default { async fetch(request,env){ const url=new URL(request.url);const 
  if(path==='/api/auth/logout'&&request.method==='POST'){const raw=request.headers.get('authorization').slice(7);await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await digest(raw)).run();return json({ok:true});}
  if(path==='/api/snapshot'&&request.method==='GET')return await snapshot(env.DB,user);
  if(path.startsWith('/api/super/')){if(user.role!=='superadmin')return fail('Super administrateur requis.',403);if(path==='/api/super/overview'&&request.method==='GET')return await superOverview(env.DB);if(path==='/api/super/invite'&&request.method==='POST')return await inviteAdmin(env.DB,request);if(path==='/api/super/reinvite'&&request.method==='POST')return await reinviteAdmin(env.DB,request);if(path==='/api/super/toggle'&&request.method==='POST')return await toggleAdmin(env.DB,request);return fail('Route inconnue',404);}
- if(path==='/api/people/reinvite'&&request.method==='POST'){if(user.role!=='admin')return fail('Administrateur requis.',403);return await reinviteEmployee(env.DB,request);}
+ if(path==='/api/people/reinvite'&&request.method==='POST'){if(user.role!=='admin'&&user.role!=='superadmin')return fail('Administrateur requis.',403);return await reinviteEmployee(env.DB,request);}
  if(path==='/api/ops'&&request.method==='POST')return await operate(env.DB,user,request);
  return fail('Route inconnue.',404);
  }catch(e){const msg=String(e?.message||e);if(/UNIQUE constraint failed/.test(msg))return fail('Enregistrement déjà existant.',409);if(/constraint|invalid|invalide|Date invalide|numéro de téléphone/i.test(msg))return fail('Vérifie les informations saisies.',400);console.error('GW API error',e);if(path.startsWith('/api/')&&env.DB)await logEvent(env.DB,'error','server_exception',path).catch(()=>{});return fail('Erreur du serveur. Réessaie ou contacte le responsable.',500);}

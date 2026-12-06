@@ -2,7 +2,7 @@
 
 Application PWA de gestion des employés, tâches, responsabilités permanentes, incidents et notifications. Déploiement : **https://gw-suivi.pages.dev**. GitHub : **https://github.com/MrXPRONOS/test**.
 
-**État de publication :** V1.7 **déployée avec succès** sur Cloudflare Pages le 6 décembre 2026 (projet `gw-suivi`, domaine `gw-suivi.pages.dev`, déploiement `3ace8521-9106-45f7-af15-54c3bd881b29`). Le projet conserve sa base D1 et les comptes existants. Migration D1 appliquée et variables Push stockées côté Cloudflare. Les essais de livraison réelle sur iPhone, Android et PC restent à effectuer sur des appareils ayant accordé l’autorisation.
+**État de publication :** V1.8 **déployée avec succès** sur Cloudflare Pages le 6 décembre 2026 (projet `gw-suivi`, domaine `gw-suivi.pages.dev`, déploiement `1900c58a-48c6-430d-b393-1b0034da9b35`). La migration additive V1.8 a été appliquée dans D1 et les quatre membres existants sont conservés. Les essais sur navigateur et les livraisons Push réelles sur les différents appareils restent à vérifier.
 
 
 
@@ -15,7 +15,7 @@ Application PWA de gestion des employés, tâches, responsabilités permanentes,
 - Toute mise à jour des coordonnées et du profil requiert le mot de passe actuel, et l’adresse e-mail ou le numéro WhatsApp doit rester renseigné. La mise à jour ne permet pas de changer son rôle ni les données d'un autre utilisateur.
 - **Changer de mot de passe** dans un formulaire distinct. Après modification, les autres sessions sont invalidées ; la session courante reste active.
 - Genre visible uniquement par le propriétaire du profil, même dans le répertoire partagé. Aucun genre n'est imposé.
-- Le formulaire est connecté à D1 via `/api/profile` et `/api/profile/password`. Migration additive `cloudflare/migration-v1.8.sql` (4 nouvelles colonnes + index unique), sans suppression de données.
+- Le formulaire est connecté à D1 via `/api/profile` et `/api/profile/password`. Migration additive `cloudflare/migration-v1.8.sql` **déjà appliquée** (4 nouvelles colonnes + index unique), sans suppression de données. Ne pas relancer les instructions `ALTER TABLE` sur cette base.
 - Tests : `node --experimental-sqlite test-v18-profile.mjs` et `node test-v18-ui.cjs`, plus les tests antérieurs.
 
 

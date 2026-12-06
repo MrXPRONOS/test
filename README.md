@@ -5,10 +5,10 @@ Application PWA de gestion des employés, missions, échéances et primes.
 ## Statut de la V1.4
 
 - **Code source V1.4 publié** sur https://github.com/MrXPRONOS/test (branche `main`).
-- **Mise en production Cloudflare en attente** : le connecteur Cloudflare est momentanément déconnecté et la migration V1.4 n'a pas encore été appliquée dans D1. Le site https://gw-suivi.pages.dev conserve sa dernière version effectivement déployée tant que ces opérations ne sont pas réalisées.
+- **Mise en production Cloudflare effectuée le 6 décembre 2026** : migration D1 V1.4 appliquée et déploiement Cloudflare Pages terminé avec succès. Application : https://gw-suivi.pages.dev.
 - Déploiement cible : Cloudflare Pages `gw-suivi`, fichier `_worker.js` (API et front-end embarqués), base D1 `gw-suivi-production`, binding `DB`.
-- **Ordre obligatoire** : appliquer une seule fois `cloudflare/migration-v1.4.sql` dans D1, puis déployer `_worker.js`/le dossier de projet sur Cloudflare Pages. Ne jamais déployer la V1.4 avant la migration.
-- La connexion Cloudflare doit être réautorisée dans ChatGPT (Paramètres → Plugins → Cloudflare) pour permettre à l’assistant d’exécuter ces deux étapes. Il ne faut pas renommer ni supprimer les ressources existantes.
+- **Migration exécutée** : `cloudflare/migration-v1.4.sql` déjà appliquée dans D1 (colonne `tasks.created_by` et index). Ne pas relancer cette migration sur la même base.
+- Le projet Cloudflare Pages `gw-suivi` utilise sa base D1 dédiée `gw-suivi-production` via le binding `DB` ; les autres comptes et ressources Cloudflare n'ont pas été modifiés.
 
 ## Tâches collaboratives V1.4
 

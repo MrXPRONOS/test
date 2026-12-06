@@ -1,8 +1,34 @@
-# GW Suivi — Greatness Winner · V1.6
+# GW Suivi — Greatness Winner · V1.7
 
 Application PWA de gestion des employés, tâches, responsabilités permanentes, incidents et notifications. Déploiement : **https://gw-suivi.pages.dev**. GitHub : **https://github.com/MrXPRONOS/test**.
 
-**État de publication :** V1.6 déployée avec succès sur Cloudflare Pages le 6 décembre 2026. Migration D1 appliquée et variables Push stockées côté Cloudflare. Les essais de livraison réelle sur iPhone, Android et PC restent à effectuer sur des appareils ayant accordé l’autorisation.
+**État de publication :** V1.7 prête pour déploiement ; V1.6 déployée avec succès sur Cloudflare Pages le 6 décembre 2026. Migration D1 appliquée et variables Push stockées côté Cloudflare. Les essais de livraison réelle sur iPhone, Android et PC restent à effectuer sur des appareils ayant accordé l’autorisation.
+
+
+
+## V1.7 — Navigation clarifiée et mini-audit
+
+- **Menu burger** dans l'en-tête sur PC et mobile, et accès **Toutes les rubriques** dans la barre latérale PC. Panneau organisé : **Mon travail** (Accueil, Tâches, Permanentes, Incidents, Notifications), **Gestion et supervision** (selon les rôles : Équipe, Supervision, Responsables, Journal technique), **Mon compte** (Paramètres), puis outils de synchronisation et déconnexion.
+- **Accès rapides sur PC :** Accueil, Tâches, Permanentes, Incidents. **Barre mobile :** Accueil, Tâches, Continues, Incidents, Menu (5 éléments de largeur égale).
+- La cloche de notifications reste **visible en haut sur téléphone**, avec le compteur de messages non lus. Le bouton **Nouvelle tâche** reste présent sur PC ; le tableau de bord ajoute trois raccourcis : Nouvelle tâche, Mission permanente et Signaler un incident.
+- Navigation accessible : titres de groupes, état de la page courante, menu avec intitulés explicites, bouton Fermer, sortie par **Échap**, cycle de tabulation dans le panneau, retour du focus sur l'ouverture/fermeture et mise en évidence du focus clavier. Le panneau est absent des interactions quand fermé.
+- Le Super administrateur a désormais accès à **Équipe** dans son menu en plus de Supervision, Responsables et Erreurs. Les employés ne voient pas les rubriques administrateur.
+- Libellé de synchronisation plus exact : un cache ancien est indiqué **« À actualiser »**, pas indéfiniment « À jour ».
+- Cache PWA versionné pour assurer le chargement des nouveaux fichiers après actualisation. Aucune migration D1 : toutes les modifications V1.7 sont dans la navigation, les styles et les tests.
+
+### Audit réalisé
+
+| Problème constaté | Correctif |
+| --- | --- |
+| Barre mobile anciennement surchargée : 7 boutons et risque de débordement | 5 boutons à largeur égale avec « Menu » |
+| Cloche et actualisation masquées en vue mobile | Cloche maintenue dans la barre haute, actualisation accessible depuis le burger |
+| Rubriques essentielles inaccessibles immédiatement dans certains rôles | Accès rapides communs + menu complet filtré selon le rôle |
+| Absence de bouton burger et de navigation organisée | Menu par catégories sur PC et mobile |
+| Absence d'actions d'accueil secondaires | Raccourcis pour les missions permanentes et les incidents |
+| Etat « Synchronisé » trompeur sans synchronisation récente | « Connexion en cours » / « À actualiser » / « À jour » selon l'état |
+| Menu non utilisable facilement au clavier | Échap, focus et attributs d'accessibilité |
+
+**Vérification :** tests de navigation pour les rôles employé, responsable et Super admin + tests V1.6 de la migration, des tâches, du profil et du Web Push réussis. La validation visuelle dans un navigateur automatisé n'a pas pu être menée à terme car l'environnement refuse l'accès HTTP local (`ERR_BLOCKED_BY_ADMINISTRATOR`). Un contrôle manuel PC et téléphone est recommandé. La livraison des notifications système reste soumise aux permissions du navigateur.
 
 
 ## Nouvelles fonctionnalités V1.6

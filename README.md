@@ -1,9 +1,22 @@
-# GW Suivi — Greatness Winner · V1.7
+# GW Suivi — Greatness Winner · V1.8
 
 Application PWA de gestion des employés, tâches, responsabilités permanentes, incidents et notifications. Déploiement : **https://gw-suivi.pages.dev**. GitHub : **https://github.com/MrXPRONOS/test**.
 
 **État de publication :** V1.7 **déployée avec succès** sur Cloudflare Pages le 6 décembre 2026 (projet `gw-suivi`, domaine `gw-suivi.pages.dev`, déploiement `3ace8521-9106-45f7-af15-54c3bd881b29`). Le projet conserve sa base D1 et les comptes existants. Migration D1 appliquée et variables Push stockées côté Cloudflare. Les essais de livraison réelle sur iPhone, Android et PC restent à effectuer sur des appareils ayant accordé l’autorisation.
 
+
+
+## V1.8 — Mon profil (nouveauté)
+
+- **Mon profil** est une vraie page accessible à tous via le menu burger « Mon compte » et l'avatar de la barre latérale.
+- Prénom, nom, nom d’utilisateur unique facultatif (`@identifiant`), adresse e-mail, téléphone WhatsApp, genre facultatif et privé (Homme, Femme, Autre, Préfère ne pas préciser, ou vide).
+- Le prénom et le nom alimentent le nom affiché. Les comptes historiques sont préremplis à partir de leur ancien nom complet à titre indicatif : chaque utilisateur doit vérifier leur découpage avant de sauvegarder.
+- Connexion par e-mail, téléphone ou nom d’utilisateur ; l'ancienne connexion reste compatible. Le nom d’utilisateur commence par une lettre, contient 3 à 24 caractères ASCII (lettres, chiffres, `.`, `_`, `-`) et est unique sans distinction de casse.
+- Toute mise à jour des coordonnées et du profil requiert le mot de passe actuel, et l’adresse e-mail ou le numéro WhatsApp doit rester renseigné. La mise à jour ne permet pas de changer son rôle ni les données d'un autre utilisateur.
+- **Changer de mot de passe** dans un formulaire distinct. Après modification, les autres sessions sont invalidées ; la session courante reste active.
+- Genre visible uniquement par le propriétaire du profil, même dans le répertoire partagé. Aucun genre n'est imposé.
+- Le formulaire est connecté à D1 via `/api/profile` et `/api/profile/password`. Migration additive `cloudflare/migration-v1.8.sql` (4 nouvelles colonnes + index unique), sans suppression de données.
+- Tests : `node --experimental-sqlite test-v18-profile.mjs` et `node test-v18-ui.cjs`, plus les tests antérieurs.
 
 
 ## V1.7 — Navigation clarifiée et mini-audit

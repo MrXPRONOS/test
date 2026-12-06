@@ -2,6 +2,9 @@
 
 Application PWA de gestion des employés, tâches, responsabilités permanentes, incidents et notifications. Déploiement : **https://gw-suivi.pages.dev**. GitHub : **https://github.com/MrXPRONOS/test**.
 
+**État de publication :** V1.6 déployée avec succès sur Cloudflare Pages le 6 décembre 2026. Migration D1 appliquée et variables Push stockées côté Cloudflare. Les essais de livraison réelle sur iPhone, Android et PC restent à effectuer sur des appareils ayant accordé l’autorisation.
+
+
 ## Nouvelles fonctionnalités V1.6
 
 ### Responsabilités / tâches permanentes

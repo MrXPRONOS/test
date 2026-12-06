@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 130),
   description TEXT NOT NULL DEFAULT '',
   employee_id TEXT NOT NULL REFERENCES people(id),
+  created_by TEXT REFERENCES people(id),
   due_at TEXT NOT NULL,
   priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('low','normal','high')),
   bonus_amount INTEGER NOT NULL DEFAULT 0 CHECK(bonus_amount >= 0),
@@ -59,6 +60,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_employee ON tasks(employee_id,due_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_creator ON tasks(created_by,created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_one_super ON people(is_superadmin) WHERE is_superadmin=1;

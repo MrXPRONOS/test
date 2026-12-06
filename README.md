@@ -2,12 +2,13 @@
 
 Application PWA de gestion des employés, missions, échéances et primes.
 
-## Version de production
+## Statut de la V1.4
 
-- Application : https://gw-suivi.pages.dev
-- Code source : https://github.com/MrXPRONOS/test (branche `main`)
-- Serveur : Cloudflare Pages `_worker.js`, API + front-end statique embarqué
-- Données : base D1 `gw-suivi-production` (binding `DB`), migrations successives non destructives
+- **Code source V1.4 publié** sur https://github.com/MrXPRONOS/test (branche `main`).
+- **Mise en production Cloudflare en attente** : le connecteur Cloudflare est momentanément déconnecté et la migration V1.4 n'a pas encore été appliquée dans D1. Le site https://gw-suivi.pages.dev conserve sa dernière version effectivement déployée tant que ces opérations ne sont pas réalisées.
+- Déploiement cible : Cloudflare Pages `gw-suivi`, fichier `_worker.js` (API et front-end embarqués), base D1 `gw-suivi-production`, binding `DB`.
+- **Ordre obligatoire** : appliquer une seule fois `cloudflare/migration-v1.4.sql` dans D1, puis déployer `_worker.js`/le dossier de projet sur Cloudflare Pages. Ne jamais déployer la V1.4 avant la migration.
+- La connexion Cloudflare doit être réautorisée dans ChatGPT (Paramètres → Plugins → Cloudflare) pour permettre à l’assistant d’exécuter ces deux étapes. Il ne faut pas renommer ni supprimer les ressources existantes.
 
 ## Tâches collaboratives V1.4
 
@@ -50,4 +51,6 @@ Migration : `cloudflare/migration-v1.3.sql`. Les nouvelles colonnes `phone`, `in
 
 ## Développement et vérification
 
-Les sources sont `app.js`, `styles.css`, `cloudflare/worker.js`, `cloudflare/schema.sql`, `cloudflare/migration-v1.3.sql`. Reconstruire le Worker embarqué avec `python cloudflare/build-bundle.py`. Tests de parcours : `node test-v13.mjs`; test de la démo locale : `node TESTS-simulation.cjs`.
+Les sources sont `app.js`, `styles.css`, `cloudflare/worker.js`, `cloudflare/schema.sql`, `cloudflare/migration-v1.3.sql`. Reconstruire le Worker embarqué avec `python cloudflare/build-bundle.py`. Tests de parcours : `node --experimental-sqlite test-v13.mjs`, `node --experimental-sqlite test-v14.mjs` et `node --experimental-sqlite test-v14-migration.mjs` ; interface hors navigateur : `node test-v14-ui.cjs` ; démonstration : `node TESTS-simulation.cjs`.
+
+Un premier contrôle de l’interface en navigateur réel et un test de synchronisation entre deux appareils restent à réaliser après le déploiement Cloudflare.

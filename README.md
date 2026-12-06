@@ -13,10 +13,12 @@ Application PWA de gestion des employés, missions, échéances et primes.
 
 ## Statut de publication
 
+- **V1.5 déployée en production le 6 décembre 2026** : `https://gw-suivi.pages.dev` (Cloudflare Pages), Worker `cloudflare/worker-bundled.js`, base D1 `gw-suivi-production` (binding `DB`).
 - Code source : branche `main`, dépôt `MrXPRONOS/test`.
-- Hébergement visé : `https://gw-suivi.pages.dev`, Cloudflare Pages, Worker `cloudflare/worker-bundled.js` et D1 `gw-suivi-production` (binding `DB`).
-- Migration de la V1.5 : `cloudflare/migration-v1.5.sql` crée uniquement une table `incidents` et ses index. Exécuter la migration **avant** de déployer la V1.5. Les tables existantes et les comptes ne doivent pas être supprimés.
-- Tests : `node --experimental-sqlite test-v15.mjs`, `node test-v15-ui.cjs`, `node --experimental-sqlite test-v15-migration.mjs`, en plus des tests V1.4.
+- **Migration déjà appliquée** : `cloudflare/migration-v1.5.sql` crée uniquement la table `incidents` et deux index ; elle a été exécutée avec succès en production. Ne pas recréer les tables ou supprimer les anciens enregistrements.
+- Tests locaux réussis : `node --experimental-sqlite test-v15.mjs`, `node test-v15-ui.cjs`, `node --experimental-sqlite test-v15-migration.mjs`, plus les tests V1.4.
+- Le statut de déploiement Cloudflare est **success** ; l'accès depuis un navigateur externe, les notifications et la synchronisation entre deux vrais utilisateurs restent à vérifier sur les appareils.
+
 
 ## Tâches collaboratives V1.4
 

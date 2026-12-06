@@ -35,6 +35,15 @@ function contacts(obj){
  return {email:email||internalEmail(phone),phone,displayEmail:email};
 }
 function publicPerson(p){return {...p,email:publicEmail(p.email),phone:p.phone||''};}
+const PROFILE_GENDERS=new Set(['','male','female','other','prefer_not_to_say']);
+const RESERVED_USERNAMES=new Set(['admin','superadmin','administrator','support','system','help','owner','gw-suivi','greatnesswinner']);
+function normalizeUsername(input){
+ const value=String(input??'').trim().replace(/^@/,'').toLowerCase();
+ if(!value)return '';
+ if(!/^[a-z][a-z0-9._-]{2,23}$/.test(value)||RESERVED_USERNAMES.has(value))throw new Error('Nom d’utilisateur invalide : 3 à 24 caractères, commence par une lettre (a-z, chiffres, point, tiret ou _).');
+ return value;
+}
+
 const INVITE_DAYS=7*86400;
 const invitationURL=token=>'https://gw-suivi.pages.dev/#invite='+encodeURIComponent(token);
 const newToken=()=>hex(crypto.getRandomValues(new Uint8Array(24)));
@@ -114,12 +123,15 @@ async function register(db,req){
 async function login(db,req){
  const b=await readBody(req),identifier=safeText(b.identifier||b.email||b.phone,250).toLowerCase(),password=String(b.password||'');
  if(!identifier||!password)return fail('Identifiants incorrects.',401);
- let phone='';if(!identifier.includes('@')){try{phone=normalizePhone(identifier);}catch{return fail('Identifiants incorrects.',401);}}
- else if(!validEmail(identifier))return fail('Identifiants incorrects.',401);
- const key=phone||identifier;
+ let phone='',username='';
+ if(identifier.startsWith('@')){try{username=normalizeUsername(identifier);}catch{return fail('Identifiants incorrects.',401);}}
+ else if(identifier.includes('@')){if(!validEmail(identifier))return fail('Identifiants incorrects.',401);}
+ else{try{phone=normalizePhone(identifier);}catch{try{username=normalizeUsername(identifier);}catch{return fail('Identifiants incorrects.',401);}}}
+ const key=phone||username||identifier;
  const failures=await db.prepare('SELECT count(*) AS n FROM login_failures WHERE email=? AND occurred_at>?').bind(key,nowSec()-900).first();
  if(failures?.n>=7)return fail('Trop de tentatives. Réessaie dans 15 minutes.',429);
- const u=await db.prepare('SELECT * FROM accounts WHERE email=? OR (phone IS NOT NULL AND phone=?)').bind(phone?internalEmail(phone):identifier,phone||'').first();
+ const u=await db.prepare(`SELECT a.* FROM accounts a LEFT JOIN people p ON p.user_id=a.id AND p.active=1
+  WHERE a.email=? OR (a.phone IS NOT NULL AND a.phone=?) OR (p.username IS NOT NULL AND p.username=? COLLATE NOCASE) LIMIT 1`).bind(phone?internalEmail(phone):identifier,phone||'',username).first();
  let ok=false;
  if(u){const hashed=await hashPassword(password,u.salt,u.iterations);ok=hashed===u.password_hash;}
  if(!ok){await db.prepare('INSERT INTO login_failures(email,occurred_at) VALUES(?,?)').bind(key,nowSec()).run();return fail('Identifiants incorrects.',401);}
@@ -171,18 +183,50 @@ async function createV16Notice(db,env,ctx,{recipient,actor,kind,resourceId,title
  return row;
 }
 async function updateV16Profile(db,user,req){
- const data=await readBody(req),password=String(data.password||''),name=safeText(data.name,100);
- if(!password||!name)return fail('Indique ton nom et ton mot de passe actuel.');
+ const data=await readBody(req),password=String(data.password||'');
+ const original=await db.prepare('SELECT name,first_name,last_name,username,gender FROM people WHERE id=? AND user_id=?').bind(user.person_id,user.user_id).first();
+ if(!original)return fail('Profil introuvable.',404);
+ // Compatibilité avec la V1.7 mise en cache : ancien champ « name » unique.
+ const legacy=data.first_name===undefined&&data.last_name===undefined&&data.name!==undefined;
+ const split=legacy?String(data.name||'').trim().replace(/\s+/g,' ').split(' '):[];
+ const firstName=String(legacy?split[0]||'':data.first_name||'').trim().replace(/\s+/g,' ');
+ const lastName=String(legacy?split.slice(1).join(' '):data.last_name||'').trim().replace(/\s+/g,' ');
+ if(!firstName||(!legacy&&!lastName)||firstName.length>60||lastName.length>60)return fail('Indique ton prénom et ton nom (60 caractères maximum chacun).');
+ const name=[firstName,lastName].filter(Boolean).join(' ');
+ if(name.length>100)return fail('Le nom complet ne doit pas dépasser 100 caractères.');
+ if(!password)return fail('Mot de passe actuel requis.',400);
+ const username=data.username===undefined?original.username||'':normalizeUsername(data.username);
+ const gender=String(data.gender===undefined?original.gender||'':data.gender||'').trim();
+ if(!PROFILE_GENDERS.has(gender))return fail('Choix de genre invalide.');
  const existing=await db.prepare('SELECT * FROM accounts WHERE id=?').bind(user.user_id).first();if(!existing)return fail('Compte introuvable.',404);
  const secret=await hashPassword(password,existing.salt,existing.iterations);if(secret!==existing.password_hash)return fail('Mot de passe actuel incorrect.',403);
- const contact=contacts({email:data.email,phone:data.phone});
+ let contact;try{contact=contacts({email:data.email,phone:data.phone});}catch(e){return fail(String(e?.message||'Coordonnées invalides.'),400);}
  const other=await db.prepare('SELECT id FROM accounts WHERE id<>? AND (email=? OR (phone IS NOT NULL AND phone=?))').bind(user.user_id,contact.email,contact.phone||'').first();
  const reserved=await db.prepare('SELECT id FROM people WHERE id<>? AND (email=? OR (phone IS NOT NULL AND phone=?))').bind(user.person_id,contact.email,contact.phone||'').first();
  if(other||reserved)return fail('E-mail ou numéro déjà utilisé.',409);
+ if(username){const conflict=await db.prepare('SELECT id FROM people WHERE username=? COLLATE NOCASE AND id<>?').bind(username,user.person_id).first();if(conflict)return fail('Nom d’utilisateur déjà utilisé.',409);}
  const pending=await db.prepare('SELECT id FROM admin_invites WHERE consumed_at IS NULL AND expires_at>? AND (email=? OR (phone IS NOT NULL AND phone=?))').bind(nowSec(),contact.email,contact.phone||'').first();
  if(pending)return fail('Coordonnées déjà réservées par une invitation en attente.',409);
- await db.batch([db.prepare('UPDATE accounts SET email=?,phone=? WHERE id=?').bind(contact.email,contact.phone||null,user.user_id),db.prepare('UPDATE people SET name=?,email=?,phone=?,updated_at=? WHERE id=?').bind(name,contact.email,contact.phone||null,now(),user.person_id)]);
- return json({ok:true,profile:{name,email:publicEmail(contact.email),phone:contact.phone||''}});
+ await db.batch([
+  db.prepare('UPDATE accounts SET email=?,phone=? WHERE id=?').bind(contact.email,contact.phone||null,user.user_id),
+  db.prepare('UPDATE people SET name=?,first_name=?,last_name=?,username=?,gender=?,email=?,phone=?,updated_at=? WHERE id=? AND user_id=?').bind(name,firstName,lastName,username||null,gender||null,contact.email,contact.phone||null,now(),user.person_id,user.user_id)
+ ]);
+ return json({ok:true,profile:{name,first_name:firstName,last_name:lastName,username,gender,email:publicEmail(contact.email),phone:contact.phone||''}});
+}
+async function changeProfilePassword(db,user,req){
+ const b=await readBody(req),current=String(b.current_password||''),fresh=String(b.new_password||'');
+ if(fresh.length<12||fresh.length>128)return fail('Le nouveau mot de passe doit contenir entre 12 et 128 caractères.');
+ if(!current||current===fresh)return fail('Indique ton mot de passe actuel et choisis un mot de passe différent.');
+ const a=await db.prepare('SELECT password_hash,salt,iterations FROM accounts WHERE id=?').bind(user.user_id).first();if(!a)return fail('Compte introuvable.',404);
+ if(await hashPassword(current,a.salt,a.iterations)!==a.password_hash)return fail('Mot de passe actuel incorrect.',403);
+ const salt=hex(crypto.getRandomValues(new Uint8Array(16))),hashed=await hashPassword(fresh,salt,PBKDF2_ITERATIONS);
+ const raw=req.headers.get('authorization')?.slice(7)||'';
+ if(!raw)return fail('Session invalide.',401);
+ await db.batch([
+  db.prepare('UPDATE accounts SET password_hash=?,salt=?,iterations=? WHERE id=?').bind(hashed,salt,PBKDF2_ITERATIONS,user.user_id),
+  db.prepare('DELETE FROM sessions WHERE user_id=? AND token_hash<>?').bind(user.user_id,await digest(raw))
+ ]);
+ return json({ok:true});
 }
 async function v16Share(db,user,req){
  const b=await readBody(req),id=safeText(b.id,100),kind=String(b.kind||'task');if(!['task','permanent'].includes(kind))return fail('Type de tâche inconnu.',400);
@@ -212,12 +256,13 @@ async function v16Subscribe(db,user,req){
 async function snapshot(db,user){
  // Directory visible to every logged-in member: names/roles only for colleagues.
  // Personal contact details and login IDs remain private from other employees.
- const allPeople=(await db.prepare("SELECT id,user_id,name,email,phone,role,is_superadmin,active,created_at,updated_at FROM people WHERE active=1 ORDER BY name").all()).results;
+ const allPeople=(await db.prepare("SELECT id,user_id,name,first_name,last_name,username,gender,email,phone,role,is_superadmin,active,created_at,updated_at FROM people WHERE active=1 ORDER BY name").all()).results;
  const people=allPeople.map(p=>{
   const role=p.is_superadmin?'superadmin':p.role;
   const own=p.id===user.person_id;
   const maySeeContacts=own||user.role==='superadmin'||(user.role==='admin'&&role==='employee');
   return {id:p.id,name:p.name,role,active:p.active,
+   first_name:own?p.first_name||'':'',last_name:own?p.last_name||'':'',username:own?p.username||'':'',gender:own?p.gender||'':'',
    email:maySeeContacts?publicEmail(p.email):'',phone:maySeeContacts?p.phone||'':'',
    user_id:maySeeContacts?p.user_id:null,created_at:p.created_at,updated_at:p.updated_at};
  });
@@ -391,6 +436,7 @@ export default { async fetch(request,env,ctx){ const url=new URL(request.url);co
  if(path==='/api/snapshot'&&request.method==='GET')return await snapshot(env.DB,user);
  if(path==='/api/notifications'&&request.method==='GET'){const rows=(await env.DB.prepare('SELECT id,recipient_id,actor_id,kind,resource_id,title,message,priority,created_at,read_at FROM notifications WHERE recipient_id=? ORDER BY created_at DESC LIMIT 80').bind(user.person_id).all()).results;return json({notifications:rows});}
  if(path==='/api/profile'&&request.method==='POST')return await updateV16Profile(env.DB,user,request);
+ if(path==='/api/profile/password'&&request.method==='POST')return await changeProfilePassword(env.DB,user,request);
  if(path==='/api/share/prepare'&&request.method==='POST')return await v16Share(env.DB,user,request);
  if(path==='/api/push/config'&&request.method==='GET')return json({available:!!(env.GW_VAPID_PUBLIC_KEY&&env.GW_VAPID_PRIVATE_KEY),publicKey:env.GW_VAPID_PUBLIC_KEY||''});
  if(path==='/api/push/subscribe'&&request.method==='POST')return await v16Subscribe(env.DB,user,request);

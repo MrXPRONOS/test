@@ -19,3 +19,9 @@
 .invite-actions{display:flex;gap:9px;flex-wrap:wrap;margin:15px 0 10px}
 .invite-card small{display:block;font-size:11px;color:#6f8091;line-height:1.5}
 @media(max-width:650px){.contact-form{grid-template-columns:1fr}.contact-form .field:first-child,.contact-form .full{grid-column:auto}.invite-actions .btn{width:100%;white-space:normal}.invite-card{padding:15px}.settings-row{gap:10px}}
+
+/* V1.4: distingue les tâches à réaliser des demandes envoyées. */
+.scope-row{margin:0 0 16px;gap:8px}
+.scope-row .filter{border-radius:12px;padding:11px 14px}
+.hero .btn{position:relative;z-index:1}
+@media(max-width:390px){.scope-row{gap:5px}.scope-row .filter{padding:8px 9px;font-size:10px}}

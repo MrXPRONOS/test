@@ -6,6 +6,10 @@ CREATE TABLE IF NOT EXISTS people (
   id TEXT PRIMARY KEY,
   user_id TEXT UNIQUE,
   name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 100),
+  first_name TEXT,
+  last_name TEXT,
+  username TEXT,
+  gender TEXT CHECK(gender IS NULL OR gender IN ('male','female','other','prefer_not_to_say')),
   email TEXT NOT NULL UNIQUE COLLATE NOCASE,
   phone TEXT,
   role TEXT NOT NULL CHECK(role IN ('admin','employee')),
@@ -144,3 +148,5 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
  UNIQUE(person_id,endpoint)
 );
 CREATE INDEX IF NOT EXISTS idx_push_person ON push_subscriptions(person_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_people_username_unique ON people(username COLLATE NOCASE) WHERE username IS NOT NULL AND username<>'';

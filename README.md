@@ -1,4 +1,4 @@
-# GW Suivi — Greatness Winner (V1.3)
+# GW Suivi — Greatness Winner (V1.4)
 
 Application PWA de gestion des employés, missions, échéances et primes.
 
@@ -8,6 +8,18 @@ Application PWA de gestion des employés, missions, échéances et primes.
 - Code source : https://github.com/MrXPRONOS/test (branche `main`)
 - Serveur : Cloudflare Pages `_worker.js`, API + front-end statique embarqué
 - Données : base D1 `gw-suivi-production` (binding `DB`), migrations successives non destructives
+
+## Tâches collaboratives V1.4
+
+- **Tous les membres actifs**, employés, responsables et Super administrateur, peuvent créer une tâche et l’attribuer à **n’importe quel membre actif**, y compris un responsable ou le Super admin.
+- `tasks.created_by` mémorise **côté serveur** l’identité du demandeur, indépendante de `employee_id` (nom historique de la personne qui effectue la tâche). Le navigateur ne peut pas falsifier cette colonne.
+- Les tâches reçues apparaissent dans « À faire pour moi », et les demandes créées dans « Demandes envoyées ». Le tableau de bord montre les tâches à réaliser en priorité.
+- L’employé voit ses tâches reçues et ses demandes créées, ainsi qu’un annuaire réduit aux noms et rôles de l’équipe. Les coordonnées privées des collègues ne sont pas rendues publiques.
+- Le destinataire peut commencer et soumettre la tâche. Le **demandeur** peut valider ou demander une correction pour une tâche **sans prime** confiée à quelqu’un d’autre ; les administrateurs conservent le contrôle des modifications et des primes.
+- **Un employé ne peut pas créer de prime**. Les primes ne peuvent être décidées que par les administrateurs, pour une tâche attribuée à un employé. Aucune prime n’est payée automatiquement.
+- Les anciennes tâches restent présentes avec `created_by = NULL` : leur auteur n’est pas inventé.
+- Migration sans perte de données : `cloudflare/migration-v1.4.sql`. **Appliquer la migration avant le déploiement du Worker V1.4**.
+- Une tâche créée hors connexion reste dans la file locale et est envoyée au retour du réseau ; le destinataire la verra après synchronisation (actualisation manuelle ou à l’ouverture). Il n’y a **pas encore de notification push/WhatsApp automatique** pour les nouvelles demandes.
 
 ## Création de comptes et partage des accès
 

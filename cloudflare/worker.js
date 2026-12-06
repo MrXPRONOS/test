@@ -138,10 +138,13 @@ async function snapshot(db,user){
    email:maySeeContacts?publicEmail(p.email):'',phone:maySeeContacts?p.phone||'':'',
    user_id:maySeeContacts?p.user_id:null,created_at:p.created_at,updated_at:p.updated_at};
  });
+ const incidents=(user.role==='admin'||user.role==='superadmin')
+  ?(await db.prepare('SELECT * FROM incidents ORDER BY updated_at DESC LIMIT 200').all()).results
+  :(await db.prepare('SELECT * FROM incidents WHERE target_id=? OR reporter_id=? ORDER BY updated_at DESC LIMIT 200').bind(user.person_id,user.person_id).all()).results;
  const tasks=(user.role==='admin'||user.role==='superadmin')
   ?(await db.prepare('SELECT * FROM tasks ORDER BY due_at').all()).results
   :(await db.prepare('SELECT * FROM tasks WHERE employee_id=? OR created_by=? ORDER BY due_at').bind(user.person_id,user.person_id).all()).results;
- return json({people,tasks});
+ return json({people,tasks,incidents});
 }
 async function operate(db,user,req){const b=await readBody(req),op=b.op||{},type=op.type;const admin=user.role==='admin'||user.role==='superadmin';const stamp=now();
  if(type==='person_upsert'){
@@ -156,6 +159,42 @@ async function operate(db,user,req){const b=await readBody(req),op=b.op||{},type
   await db.prepare('INSERT INTO people(id,name,email,phone,role,active,invite_code,invite_code_hash,invite_expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
    .bind(id,name,contact.email,contact.phone||null,'employee',1,null,await digest(token),expires,stamp,stamp).run();
   return json(inviteResult(token,{...contact,name},'employee'),201);
+ }
+ if(type==='incident_create'){
+  const i=op.incident||{},id=String(i.id||''),title=safeText(i.title,130),description=safeText(i.description,3000),category=safeText(i.category,30),target_id=String(i.target_id||''),count=Number(i.occurrence_count||1);
+  if(!id||id.length>100||!title||!description||!['tasks','communication','procedure','quality','other'].includes(category)||!Number.isInteger(count)||count<1||count>99)return fail('Renseigne une situation, une catégorie et une fréquence valides.');
+  if(target_id===user.person_id)return fail('Choisis un collègue pour ce signalement.',400);
+  const target=await db.prepare('SELECT id FROM people WHERE id=? AND active=1').bind(target_id).first();if(!target)return fail('Destinataire introuvable.',404);
+  const prior=await db.prepare('SELECT reporter_id FROM incidents WHERE id=?').bind(id).first();if(prior){return prior.reporter_id===user.person_id?json({ok:true,existing:true}):fail('Identifiant déjà utilisé.',409);}
+  const daily=await db.prepare('SELECT COUNT(*) AS total FROM incidents WHERE reporter_id=? AND created_at>?').bind(user.person_id,new Date(Date.now()-86400000).toISOString()).first();if(Number(daily?.total)>25)return fail('Trop de signalements en 24 heures.',429);
+  await db.prepare(`INSERT INTO incidents(id,reporter_id,target_id,title,description,category,occurrence_count,status,response_note,prevention_plan,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'open','','',?,?)`).bind(id,user.person_id,target_id,title,description,category,count,stamp,stamp).run();
+  return json({ok:true});
+ }
+ if(type==='incident_update'){
+  const id=String(op.id||''),patch=op.patch||{};
+  const i=await db.prepare('SELECT * FROM incidents WHERE id=?').bind(id).first();if(!i)return fail('Incident introuvable.',404);
+  if(i.target_id===user.person_id&&!admin){
+   if(Object.keys(patch).length!==1||!Object.hasOwn(patch,'response_note'))return fail('Seule une réponse personnelle est autorisée.',403);
+   const response=safeText(patch.response_note,3000);if(!response)return fail('Une réponse est requise.');
+   await db.prepare('UPDATE incidents SET response_note=?,updated_at=? WHERE id=?').bind(response,stamp,id).run();return json({ok:true});
+  }
+  if(!admin)return fail('Suivi réservé aux administrateurs ou à la personne concernée.',403);
+  if(Object.keys(patch).some(k=>!['status','prevention_plan','response_note'].includes(k)))return fail('Modification non autorisée.',403);
+  const status=String(patch.status||i.status);if(!['open','in_progress','resolved'].includes(status))return fail('Statut invalide.');
+  // The response belongs to the subject, even administrators should not overwrite it.
+  if(Object.hasOwn(patch,'response_note')&&i.target_id!==user.person_id)return fail('Seule la personne concernée peut rédiger sa réponse.',403);
+  const response=Object.hasOwn(patch,'response_note')?safeText(patch.response_note,3000):i.response_note;
+  const plan=Object.hasOwn(patch,'prevention_plan')?safeText(patch.prevention_plan,3000):i.prevention_plan;
+  if(status==='resolved'&&!plan)return fail('Ajoute une mesure de prévention avant de clôturer cet incident.');
+  const resolved=status==='resolved'?(i.resolved_at||stamp):null;
+  await db.prepare('UPDATE incidents SET status=?,response_note=?,prevention_plan=?,resolved_at=?,updated_at=? WHERE id=?').bind(status,response,plan,resolved,stamp,id).run();return json({ok:true});
+ }
+ if(type==='incident_repeat'){
+  const id=String(op.id||''),i=await db.prepare('SELECT id,reporter_id,status,occurrence_count FROM incidents WHERE id=?').bind(id).first();if(!i)return fail('Incident introuvable.',404);
+  if(!admin&&i.reporter_id!==user.person_id)return fail('Signalement non autorisé.',403);
+  if(i.status==='resolved')return fail('Cet incident est clôturé : crée un nouveau signalement si le problème reprend.',409);
+  if(Number(i.occurrence_count)>=99)return fail('Nombre maximal de répétitions atteint.',409);
+  await db.prepare('UPDATE incidents SET occurrence_count=occurrence_count+1,updated_at=? WHERE id=?').bind(stamp,id).run();return json({ok:true});
  }
  if(type==='task_upsert'){
   const t=op.task||{},id=String(t.id||'');

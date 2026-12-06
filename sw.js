@@ -1,4 +1,4 @@
-const CACHE = 'gw-suivi-v6-20261206-everyone-tasks';
+const CACHE = 'gw-suivi-v7-20261206-incidents';
 const SHELL = ['./', './index.html', './styles.css', './app.js', './config.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));

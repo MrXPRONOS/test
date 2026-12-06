@@ -1,14 +1,22 @@
-# GW Suivi — Greatness Winner (V1.4)
+# GW Suivi — Greatness Winner (V1.5)
 
 Application PWA de gestion des employés, missions, échéances et primes.
 
-## Statut de la V1.4
+## Nouveautés V1.5 — Incidents et primes facultatives
 
-- **Code source V1.4 publié** sur https://github.com/MrXPRONOS/test (branche `main`).
-- **Mise en production Cloudflare effectuée le 6 décembre 2026** : migration D1 V1.4 appliquée et déploiement Cloudflare Pages terminé avec succès. Application : https://gw-suivi.pages.dev.
-- Déploiement cible : Cloudflare Pages `gw-suivi`, fichier `_worker.js` (API et front-end embarqués), base D1 `gw-suivi-production`, binding `DB`.
-- **Migration exécutée** : `cloudflare/migration-v1.4.sql` déjà appliquée dans D1 (colonne `tasks.created_by` et index). Ne pas relancer cette migration sur la même base.
-- Le projet Cloudflare Pages `gw-suivi` utilise sa base D1 dédiée `gw-suivi-production` via le binding `DB` ; les autres comptes et ressources Cloudflare n'ont pas été modifiés.
+- Un **employé, responsable ou Super administrateur** peut créer un signalement circonstancié concernant un autre membre actif. L'auteur, la personne visée et les administrateurs peuvent le consulter ; les autres employés n'y ont pas accès.
+- Les incidents ouverts sont signalés **en rouge** dans le tableau de bord de la personne concernée. Il ne s'agit pas d'une sanction ou d'une faute automatiquement démontrée : le signalement décrit les faits rapportés et la personne concernée peut répondre.
+- Chaque incident a un titre, une catégorie (tâches, communication, procédures, qualité, autre), une description, un nombre d'occurrences et un statut (`open`, `in_progress`, `resolved`). L'auteur ou un administrateur peut signaler une nouvelle occurrence.
+- Les administrateurs définissent un **processus de prévention** et doivent en consigner un avant de clôturer un incident. Un signalement résolu reste consultable dans l'historique ; aucun incident n'entraîne automatiquement une pénalité financière.
+- La **date d'échéance de la tâche** est obligatoire pour tous les destinataires et **indépendante de la prime**. Une prime est facultative, uniquement activable par les administrateurs pour une tâche attribuée à un employé. Pour toutes les tâches sans prime, les mentions/montants de primes sont masqués ; la date limite d'éligibilité à la prime n'apparaît que si une prime a été activée.
+- Les incidents et les modifications sont sauvegardés dans IndexedDB et transmis à Cloudflare au retour du réseau (les opérations peuvent rester en attente lorsqu'on est hors connexion).
+
+## Statut de publication
+
+- Code source : branche `main`, dépôt `MrXPRONOS/test`.
+- Hébergement visé : `https://gw-suivi.pages.dev`, Cloudflare Pages, Worker `cloudflare/worker-bundled.js` et D1 `gw-suivi-production` (binding `DB`).
+- Migration de la V1.5 : `cloudflare/migration-v1.5.sql` crée uniquement une table `incidents` et ses index. Exécuter la migration **avant** de déployer la V1.5. Les tables existantes et les comptes ne doivent pas être supprimés.
+- Tests : `node --experimental-sqlite test-v15.mjs`, `node test-v15-ui.cjs`, `node --experimental-sqlite test-v15-migration.mjs`, en plus des tests V1.4.
 
 ## Tâches collaboratives V1.4
 

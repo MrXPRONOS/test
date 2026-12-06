@@ -126,6 +126,89 @@ async function login(db,req){
  const p=await db.prepare('SELECT id FROM people WHERE user_id=? AND active=1').bind(u.id).first();if(!p)return fail('Compte désactivé.',403);
  await db.prepare('DELETE FROM login_failures WHERE email=?').bind(key).run();return json(await makeSession(db,u));
 }
+// -- GW Suivi V1.6: permanent responsibilities, inbox, profile and browser push --
+const v16Enc = new TextEncoder();
+const v16Bytes = (...arrays) => {const out=new Uint8Array(arrays.reduce((s,a)=>s+a.length,0));let pos=0;for(const a of arrays){out.set(a,pos);pos+=a.length;}return out;};
+const v16B64url = input => btoa(String.fromCharCode(...new Uint8Array(input))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const v16FromB64 = input => Uint8Array.from(atob(String(input).replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-String(input).length%4)%4)),c=>c.charCodeAt(0));
+async function v16Hmac(key,data){const k=await crypto.subtle.importKey('raw',key,{name:'HMAC',hash:'SHA-256'},false,['sign']);return new Uint8Array(await crypto.subtle.sign('HMAC',k,data));}
+async function v16Expand(key,info,len){let prev=new Uint8Array(),out=new Uint8Array();for(let i=1;out.length<len;i++){prev=await v16Hmac(key,v16Bytes(prev,info,new Uint8Array([i])));out=v16Bytes(out,prev);}return out.slice(0,len);}
+function safePushEndpoint(endpoint){try{const u=new URL(endpoint);if(u.protocol!=='https:'||u.username||u.password||u.port||u.pathname.length>900)return false;const h=u.hostname.toLowerCase();return h==='fcm.googleapis.com'||h.endsWith('.push.apple.com')||h==='updates.push.services.mozilla.com'||h.endsWith('.push.services.mozilla.com')||h.endsWith('.notify.windows.com')||h.endsWith('.wns.windows.com');}catch{return false;}}
+async function sendPushOne(env,subscription,payload){
+ if(!env.GW_VAPID_PRIVATE_KEY||!env.GW_VAPID_PUBLIC_KEY||!safePushEndpoint(subscription.endpoint))return null;
+ const privateJwk=JSON.parse(env.GW_VAPID_PRIVATE_KEY),pub=v16FromB64(env.GW_VAPID_PUBLIC_KEY),receiver=v16FromB64(subscription.p256dh),authSecret=v16FromB64(subscription.auth_secret);
+ if(receiver.length!==65||authSecret.length<16)return null;
+ const vapidKey=await crypto.subtle.importKey('jwk',privateJwk,{name:'ECDSA',namedCurve:'P-256'},false,['sign']);
+ const exp=Math.floor(Date.now()/1000)+3600;
+ const jwtHead=v16B64url(v16Enc.encode(JSON.stringify({typ:'JWT',alg:'ES256'})));
+ const jwtBody=v16B64url(v16Enc.encode(JSON.stringify({aud:new URL(subscription.endpoint).origin,exp,sub:'https://gw-suivi.pages.dev'})));
+ const data=v16Enc.encode(jwtHead+'.'+jwtBody);
+ const signature=new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},vapidKey,data));
+ const jwt=jwtHead+'.'+jwtBody+'.'+v16B64url(signature);
+ const eph=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveBits']);
+ const sender=new Uint8Array(await crypto.subtle.exportKey('raw',eph.publicKey));
+ const receiverKey=await crypto.subtle.importKey('raw',receiver,{name:'ECDH',namedCurve:'P-256'},false,[]);
+ const shared=new Uint8Array(await crypto.subtle.deriveBits({name:'ECDH',public:receiverKey},eph.privateKey,256));
+ const prk=await v16Hmac(authSecret,shared);
+ const ikm=await v16Expand(prk,v16Bytes(v16Enc.encode('WebPush: info\0'),receiver,sender),32);
+ const salt=crypto.getRandomValues(new Uint8Array(16));
+ const prkContent=await v16Hmac(salt,ikm);
+ const key=await v16Expand(prkContent,v16Enc.encode('Content-Encoding: aes128gcm\0'),16);
+ const nonce=await v16Expand(prkContent,v16Enc.encode('Content-Encoding: nonce\0'),12);
+ const plain=v16Bytes(v16Enc.encode(JSON.stringify(payload)),new Uint8Array([2]));
+ const aes=await crypto.subtle.importKey('raw',key,'AES-GCM',false,['encrypt']);
+ const ciphertext=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce},aes,plain));
+ const content=v16Bytes(salt,new Uint8Array([0,0,16,0,sender.length]),sender,ciphertext);
+ const response=await fetch(subscription.endpoint,{method:'POST',headers:{'Content-Type':'application/octet-stream','Content-Encoding':'aes128gcm','TTL':'86400','Urgency':'high','Authorization':'vapid t='+jwt+', k='+env.GW_VAPID_PUBLIC_KEY},body:content,redirect:'error'});
+ return response.status;
+}
+async function sendPushToPerson(env,personId,payload){if(!env.GW_VAPID_PRIVATE_KEY)return;const subs=(await env.DB.prepare('SELECT * FROM push_subscriptions WHERE person_id=? LIMIT 8').bind(personId).all()).results;await Promise.all(subs.map(async s=>{try{const status=await sendPushOne(env,s,payload);if(status===404||status===410)await env.DB.prepare('DELETE FROM push_subscriptions WHERE id=? AND person_id=?').bind(s.id,personId).run();}catch(e){console.error('GW WebPush delivery failed',String(e?.message||e).slice(0,120));}}));}
+async function createV16Notice(db,env,ctx,{recipient,actor,kind,resourceId,title,message}){
+ if(!recipient||recipient===actor)return null;
+ const row={id:uuid(),title:safeText(title,130),message:safeText(message,900),kind,resourceId};
+ await db.prepare('INSERT INTO notifications(id,recipient_id,actor_id,kind,resource_id,title,message,priority,created_at) VALUES(?,?,?,?,?,?,?,?,?)').bind(row.id,recipient,actor,kind,resourceId,row.title,row.message,'high',now()).run();
+ if(env?.GW_VAPID_PRIVATE_KEY){const task=sendPushToPerson(env,recipient,{id:row.id,title:'GW Suivi · '+row.title,body:row.message||'Une nouvelle mission t’attend.',url:'/#notifications',urgency:'high'});if(ctx?.waitUntil)ctx.waitUntil(task);else await task;}
+ return row;
+}
+async function updateV16Profile(db,user,req){
+ const data=await readBody(req),password=String(data.password||''),name=safeText(data.name,100);
+ if(!password||!name)return fail('Indique ton nom et ton mot de passe actuel.');
+ const existing=await db.prepare('SELECT * FROM accounts WHERE id=?').bind(user.user_id).first();if(!existing)return fail('Compte introuvable.',404);
+ const secret=await hashPassword(password,existing.salt,existing.iterations);if(secret!==existing.password_hash)return fail('Mot de passe actuel incorrect.',403);
+ const contact=contacts({email:data.email,phone:data.phone});
+ const other=await db.prepare('SELECT id FROM accounts WHERE id<>? AND (email=? OR (phone IS NOT NULL AND phone=?))').bind(user.user_id,contact.email,contact.phone||'').first();
+ const reserved=await db.prepare('SELECT id FROM people WHERE id<>? AND (email=? OR (phone IS NOT NULL AND phone=?))').bind(user.person_id,contact.email,contact.phone||'').first();
+ if(other||reserved)return fail('E-mail ou numéro déjà utilisé.',409);
+ const pending=await db.prepare('SELECT id FROM admin_invites WHERE consumed_at IS NULL AND expires_at>? AND (email=? OR (phone IS NOT NULL AND phone=?))').bind(nowSec(),contact.email,contact.phone||'').first();
+ if(pending)return fail('Coordonnées déjà réservées par une invitation en attente.',409);
+ await db.batch([db.prepare('UPDATE accounts SET email=?,phone=? WHERE id=?').bind(contact.email,contact.phone||null,user.user_id),db.prepare('UPDATE people SET name=?,email=?,phone=?,updated_at=? WHERE id=?').bind(name,contact.email,contact.phone||null,now(),user.person_id)]);
+ return json({ok:true,profile:{name,email:publicEmail(contact.email),phone:contact.phone||''}});
+}
+async function v16Share(db,user,req){
+ const b=await readBody(req),id=safeText(b.id,100),kind=String(b.kind||'task');if(!['task','permanent'].includes(kind))return fail('Type de tâche inconnu.',400);
+ const sql=kind==='permanent'?'SELECT * FROM permanent_tasks WHERE id=?':'SELECT * FROM tasks WHERE id=?';
+ const t=await db.prepare(sql).bind(id).first();if(!t)return fail('Tâche introuvable.',404);
+ if(t.created_by!==user.person_id && user.role==='employee')return fail('Seul le demandeur peut partager ce lien.',403);
+ const to=await db.prepare('SELECT name,email,phone,active FROM people WHERE id=?').bind(t.employee_id).first();if(!to||!to.active)return fail('Le destinataire n’est plus actif.',404);
+ const actor=await db.prepare('SELECT name FROM people WHERE id=?').bind(t.created_by).first();const sender=actor?.name||'Un collègue';
+ const title=safeText(t.title,130),details=safeText(t.assignment_message||t.description||'',650);
+ const deadline=kind==='permanent'?'*Permanente* (sans date de fin)':new Intl.DateTimeFormat('fr-FR',{dateStyle:'medium',timeStyle:'short',timeZone:'Africa/Lome'}).format(new Date(t.due_at));
+ const waText=`📋 *GW SUIVI — ${kind==='permanent'?'RESPONSABILITÉ PERMANENTE':'NOUVELLE TÂCHE'}*\n\nBonjour ${to.name} 👋\n\n*Mission :* ${title}\n*Demandée par :* ${sender}\n*Échéance :* ${deadline}\n*Priorité :* ${t.priority==='high'?'🔴 Urgente':t.priority==='low'?'🟢 Basse':'🟠 Normale'}\n${details?'\n*Message personnel :*\n_'+details.replace(/[*_~`]/g,'')+'_\n':''}\n🔔 Consulte ton espace GW Suivi :\nhttps://gw-suivi.pages.dev/#${kind==='permanent'?'permanentes':'tasks'}\n\n_Merci pour ton suivi !_`;
+ const emailBody=`GW SUIVI — ${kind==='permanent'?'RESPONSABILITÉ PERMANENTE':'NOUVELLE TÂCHE'}\n\nBonjour ${to.name},\n\nUne mission t’a été attribuée dans GW Suivi.\n\nObjet : ${title}\nDemandée par : ${sender}\nÉchéance : ${kind==='permanent'?'Permanente (sans date de fin)':deadline}\nPriorité : ${t.priority==='high'?'Urgente':t.priority==='low'?'Basse':'Normale'}\n\n${details?'MESSAGE PERSONNEL\n'+details+'\n\n':''}Ouvrir GW Suivi : https://gw-suivi.pages.dev/#${kind==='permanent'?'permanentes':'tasks'}\n\nBonne journée.`;
+ return json({whatsapp:to.phone?'https://wa.me/'+to.phone.replace(/\D/g,'')+'?text='+encodeURIComponent(waText):null,email:publicEmail(to.email)?'mailto:'+encodeURIComponent(publicEmail(to.email))+'?subject='+encodeURIComponent('GW Suivi : '+title)+'&body='+encodeURIComponent(emailBody):null,hasWhatsapp:Boolean(to.phone),hasEmail:Boolean(publicEmail(to.email)),formattedWhatsapp:waText});
+}
+async function v16Subscribe(db,user,req){
+ const b=await readBody(req),s=b.subscription||{},endpoint=String(s.endpoint||'');
+ const key=String(s.keys?.p256dh||''),secret=String(s.keys?.auth||'');
+ if(!safePushEndpoint(endpoint)||endpoint.length>1200||key.length<70||key.length>140||secret.length<16||secret.length>65)return fail('Abonnement Push invalide.',400);
+ if(v16FromB64(key).length!==65||v16FromB64(secret).length<16)return fail('Clés de notification invalides.',400);
+ const matches=await db.prepare('SELECT id FROM push_subscriptions WHERE person_id=? AND endpoint=?').bind(user.person_id,endpoint).first();
+ if(matches)await db.prepare('UPDATE push_subscriptions SET p256dh=?,auth_secret=?,updated_at=? WHERE id=?').bind(key,secret,now(),matches.id).run();
+ else{const count=await db.prepare('SELECT count(*) n FROM push_subscriptions WHERE person_id=?').bind(user.person_id).first();if(count?.n>=8)return fail('Huit appareils maximum. Supprime une ancienne installation.',409);await db.prepare('INSERT INTO push_subscriptions(id,person_id,endpoint,p256dh,auth_secret,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').bind(uuid(),user.person_id,endpoint,key,secret,now(),now()).run();}
+ return json({ok:true});
+}
+// -- End GW V1.6 --
+
 async function snapshot(db,user){
  // Directory visible to every logged-in member: names/roles only for colleagues.
  // Personal contact details and login IDs remain private from other employees.
@@ -144,9 +227,15 @@ async function snapshot(db,user){
  const tasks=(user.role==='admin'||user.role==='superadmin')
   ?(await db.prepare('SELECT * FROM tasks ORDER BY due_at').all()).results
   :(await db.prepare('SELECT * FROM tasks WHERE employee_id=? OR created_by=? ORDER BY due_at').bind(user.person_id,user.person_id).all()).results;
- return json({people,tasks,incidents});
+ const permanent=(user.role==='admin'||user.role==='superadmin')
+   ?(await db.prepare('SELECT * FROM permanent_tasks ORDER BY created_at DESC LIMIT 500').all()).results
+   :(await db.prepare('SELECT * FROM permanent_tasks WHERE employee_id=? OR created_by=? ORDER BY created_at DESC LIMIT 300').bind(user.person_id,user.person_id).all()).results;
+ const pIds=permanent.map(x=>x.id);let permanentUpdates=[];
+ if(pIds.length){const placeholders=pIds.map(()=>'?').join(',');permanentUpdates=(await db.prepare('SELECT * FROM permanent_updates WHERE task_id IN ('+placeholders+') ORDER BY created_at DESC LIMIT 200').bind(...pIds).all()).results;}
+ const notifications=(await db.prepare('SELECT id,recipient_id,actor_id,kind,resource_id,title,message,priority,created_at,read_at FROM notifications WHERE recipient_id=? ORDER BY created_at DESC LIMIT 80').bind(user.person_id).all()).results;
+ return json({people,tasks,incidents,permanent,permanentUpdates,notifications});
 }
-async function operate(db,user,req){const b=await readBody(req),op=b.op||{},type=op.type;const admin=user.role==='admin'||user.role==='superadmin';const stamp=now();
+async function operate(db,user,req,env,ctx){const b=await readBody(req),op=b.op||{},type=op.type;const admin=user.role==='admin'||user.role==='superadmin';const stamp=now();
  if(type==='person_upsert'){
   if(!admin)return fail('Administrateur requis.',403);
   const p=op.person||{},id=String(p.id||''),name=safeText(p.name,100);
@@ -196,6 +285,33 @@ async function operate(db,user,req){const b=await readBody(req),op=b.op||{},type
   if(Number(i.occurrence_count)>=99)return fail('Nombre maximal de répétitions atteint.',409);
   await db.prepare('UPDATE incidents SET occurrence_count=occurrence_count+1,updated_at=? WHERE id=?').bind(stamp,id).run();return json({ok:true});
  }
+ if(type==='permanent_create'){
+  const t=op.task||{},id=String(t.id||''),title=safeText(t.title,130),desc=safeText(t.description,3000),target=String(t.employee_id||''),priority=['low','normal','high'].includes(t.priority)?t.priority:'normal',message=safeText(t.assignment_message,800);
+  if(!id||id.length>100||!title||!target)return fail('Indique la mission et son destinataire.');
+  const prev=await db.prepare('SELECT created_by FROM permanent_tasks WHERE id=?').bind(id).first();if(prev)return prev.created_by===user.person_id?json({ok:true,existing:true}):fail('Identifiant déjà attribué.',409);
+  const p=await db.prepare('SELECT id FROM people WHERE id=? AND active=1').bind(target).first();if(!p)return fail('Destinataire introuvable.',404);
+  const daily=await db.prepare('SELECT COUNT(*) n FROM permanent_tasks WHERE created_by=? AND created_at>?').bind(user.person_id,new Date(Date.now()-86400000).toISOString()).first();if(daily?.n>=60)return fail('Trop de responsabilités attribuées aujourd’hui.',429);
+  await db.prepare("INSERT INTO permanent_tasks(id,title,description,employee_id,created_by,priority,assignment_message,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'active',?,?)").bind(id,title,desc,target,user.person_id,priority,message,stamp,stamp).run();
+  if(op.notify_app!==false)await createV16Notice(db,env,ctx,{recipient:target,actor:user.person_id,kind:'permanent',resourceId:id,title:'Responsabilité permanente : '+title,message:message||desc||'Une nouvelle responsabilité te concerne.'});
+  return json({ok:true});
+ }
+ if(type==='permanent_toggle'){
+  const t=await db.prepare('SELECT * FROM permanent_tasks WHERE id=?').bind(String(op.id||'')).first();if(!t)return fail('Responsabilité introuvable.',404);
+  if(!admin&&t.created_by!==user.person_id)return fail('Modification réservée au demandeur ou à un responsable.',403);
+  const next=String(op.status||'');if(!['active','paused'].includes(next))return fail('Statut invalide.',400);
+  await db.prepare('UPDATE permanent_tasks SET status=?,updated_at=? WHERE id=?').bind(next,stamp,t.id).run();return json({ok:true});
+ }
+ if(type==='permanent_log'){
+  const t=await db.prepare('SELECT * FROM permanent_tasks WHERE id=?').bind(String(op.id||'')).first();if(!t)return fail('Responsabilité introuvable.',404);
+  if(t.employee_id!==user.person_id)return fail('Seul le titulaire peut consigner son activité.',403);
+  if(t.status!=='active')return fail('Cette responsabilité est en pause.',409);
+  const note=safeText(op.note,2000),entry=String(op.entry_id||'');if(!note||!entry||entry.length>100)return fail('Renseigne une activité.',400);
+  const prior=await db.prepare('SELECT id FROM permanent_updates WHERE id=?').bind(entry).first();if(prior)return json({ok:true,existing:true});
+  await db.batch([db.prepare('INSERT INTO permanent_updates(id,task_id,author_id,note,created_at) VALUES(?,?,?,?,?)').bind(entry,t.id,user.person_id,note,stamp),db.prepare('UPDATE permanent_tasks SET last_update_at=?,updated_at=? WHERE id=?').bind(stamp,stamp,t.id)]);return json({ok:true});
+ }
+ if(type==='notification_read'){
+  const id=String(op.id||'');await db.prepare('UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE id=? AND recipient_id=?').bind(stamp,id,user.person_id).run();return json({ok:true});
+ }
  if(type==='task_upsert'){
   const t=op.task||{},id=String(t.id||'');
   if(!id||id.length>100)return fail('Identifiant manquant ou invalide.');
@@ -205,8 +321,10 @@ async function operate(db,user,req){const b=await readBody(req),op=b.op||{},type
   const assignee=await db.prepare('SELECT id,role,is_superadmin FROM people WHERE id=? AND active=1').bind(v.employee_id).first();
   if(!assignee)return fail('Destinataire introuvable ou désactivé.',404);
   if(v.bonus_amount>0 && (!admin||assignee.role!=='employee'||assignee.is_superadmin))return fail('Les primes sont réservées aux tâches des employés et aux administrateurs.',403);
-  await db.prepare(`INSERT INTO tasks(id,title,description,employee_id,created_by,due_at,priority,bonus_amount,bonus_before,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
-   .bind(id,v.title,v.description,v.employee_id,user.person_id,v.due_at,v.priority,v.bonus_amount,v.bonus_before,'todo',stamp,stamp).run();
+  const personal=safeText(t.assignment_message,800);
+  await db.prepare(`INSERT INTO tasks(id,title,description,employee_id,created_by,due_at,priority,bonus_amount,bonus_before,status,created_at,updated_at,assignment_message) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+   .bind(id,v.title,v.description,v.employee_id,user.person_id,v.due_at,v.priority,v.bonus_amount,v.bonus_before,'todo',stamp,stamp,personal).run();
+  if(op.notify_app!==false)await createV16Notice(db,env,ctx,{recipient:v.employee_id,actor:user.person_id,kind:'task',resourceId:id,title:'Nouvelle tâche : '+v.title,message:personal||v.description||'Une tâche t’a été attribuée.'});
   return json({ok:true});}
  if(type==='task_patch'){
   const id=String(op.id||op.task?.id||''),patch=op.patch||op.task||{};
@@ -216,14 +334,14 @@ async function operate(db,user,req){const b=await readBody(req),op=b.op||{},type
   if(requesterReview && (Object.keys(patch).some(k=>!['status','admin_note'].includes(k))||!['approved','changes_requested'].includes(patch.status)))return fail('Le demandeur peut seulement valider ou demander une correction.',403);
   const v=validateTask({...t,...patch});const person=await db.prepare('SELECT id,role,is_superadmin FROM people WHERE id=? AND active=1').bind(v.employee_id).first();if(!person)return fail('Destinataire invalide.',404);
   if(v.bonus_amount>0&&(person.role!=='employee'||person.is_superadmin))return fail('Prime réservée à un employé.',403);
-  const reassign=v.employee_id!==t.employee_id;let status=t.status, submitted_at=t.submitted_at,client_submitted_at=t.client_submitted_at,employee_note=t.employee_note,admin_note=t.admin_note,approved_at=t.approved_at,bonus_awarded=t.bonus_awarded,bonus_override=t.bonus_override;
+  const reassign=v.employee_id!==t.employee_id;const personal=safeText(patch.assignment_message??t.assignment_message,800);let status=t.status, submitted_at=t.submitted_at,client_submitted_at=t.client_submitted_at,employee_note=t.employee_note,admin_note=t.admin_note,approved_at=t.approved_at,bonus_awarded=t.bonus_awarded,bonus_override=t.bonus_override;
   if(reassign){status='todo';submitted_at=null;client_submitted_at=null;employee_note='';admin_note='';approved_at=null;bonus_awarded=0;bonus_override=0;}
   else if(patch.status==='approved'){
    if(t.status!=='submitted'&&t.status!=='approved')return fail('La tâche doit être soumise avant validation.',409);status='approved';approved_at=t.approved_at||stamp;bonus_override=patch.bonus_override?1:0;bonus_awarded=(t.submitted_at && (t.submitted_at<=v.bonus_before||bonus_override))?v.bonus_amount:0;admin_note='';
   } else if(patch.status==='changes_requested'){
    if(t.status!=='submitted')return fail('La tâche n’est pas soumise.',409);status='changes_requested';admin_note=safeText(patch.admin_note,3000);if(!admin_note)return fail('Commentaire obligatoire.');bonus_awarded=0;bonus_override=0;approved_at=null;
   }else if(t.status==='approved'&&(v.bonus_amount!==t.bonus_amount||v.bonus_before!==t.bonus_before)){bonus_awarded=(t.submitted_at&&(t.submitted_at<=v.bonus_before||bonus_override))?v.bonus_amount:0;}
-  await db.prepare(`UPDATE tasks SET title=?,description=?,employee_id=?,due_at=?,priority=?,bonus_amount=?,bonus_before=?,status=?,submitted_at=?,client_submitted_at=?,employee_note=?,admin_note=?,approved_at=?,bonus_awarded=?,bonus_override=?,updated_at=? WHERE id=?`).bind(v.title,v.description,v.employee_id,v.due_at,v.priority,v.bonus_amount,v.bonus_before,status,submitted_at,client_submitted_at,employee_note,admin_note,approved_at,bonus_awarded,bonus_override,stamp,id).run();return json({ok:true});}
+  await db.prepare(`UPDATE tasks SET title=?,description=?,employee_id=?,due_at=?,priority=?,bonus_amount=?,bonus_before=?,status=?,submitted_at=?,client_submitted_at=?,employee_note=?,admin_note=?,approved_at=?,bonus_awarded=?,bonus_override=?,updated_at=?,assignment_message=? WHERE id=?`).bind(v.title,v.description,v.employee_id,v.due_at,v.priority,v.bonus_amount,v.bonus_before,status,submitted_at,client_submitted_at,employee_note,admin_note,approved_at,bonus_awarded,bonus_override,stamp,personal,id).run();return json({ok:true});}
  if(type==='start_task'||type==='submit_task'){
   const id=String(op.id||'');const t=await db.prepare('SELECT * FROM tasks WHERE id=? AND employee_id=?').bind(id,user.person_id).first();if(!t)return fail('Tâche non autorisée.',403);
   if(type==='start_task'){
@@ -261,7 +379,7 @@ async function reinviteAdmin(db,req){
 }
 async function toggleAdmin(db,req){const b=await readBody(req);const p=await db.prepare("SELECT user_id FROM people WHERE id=? AND role='admin' AND is_superadmin=0").bind(String(b.id||'')).first();if(!p)return fail('Responsable introuvable.',404);await db.prepare('UPDATE people SET active=?,updated_at=? WHERE id=? AND is_superadmin=0').bind(b.active===true?1:0,now(),String(b.id)).run();if(b.active!==true&&p.user_id)await db.prepare('DELETE FROM sessions WHERE user_id=?').bind(p.user_id).run();await logEvent(db,'audit',b.active===true?'Responsable réactivé':'Responsable désactivé');return json({ok:true});}
 function staticAsset(path){const file=ASSETS[path] || (path==='/'?ASSETS['/index.html']:null);if(!file)return null;const [type,b64]=file;const raw=atob(b64);const bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);return new Response(bytes,{headers:{'Content-Type':type,'Cache-Control':path==='/sw.js'?'no-cache':'public, max-age=60','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"}});}
-export default { async fetch(request,env){ const url=new URL(request.url);const path=url.pathname;try{
+export default { async fetch(request,env,ctx){ const url=new URL(request.url);const path=url.pathname;try{
  if(!path.startsWith('/api/')){if(request.method!=='GET')return fail('Méthode non autorisée.',405);return staticAsset(path)||fail('Page introuvable.',404);}
  if(!env.DB)return fail('Base D1 non configurée.',503);
  if(path==='/api/health' && request.method==='GET'){const v=await env.DB.prepare('SELECT 1 AS ok').first();return json({ok:v?.ok===1,app:'GW Suivi',database:'D1'});}
@@ -271,9 +389,15 @@ export default { async fetch(request,env){ const url=new URL(request.url);const 
  const user=await auth(request,env.DB);if(!user)return fail('Session invalide. Reconnecte-toi.',401);
  if(path==='/api/auth/logout'&&request.method==='POST'){const raw=request.headers.get('authorization').slice(7);await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await digest(raw)).run();return json({ok:true});}
  if(path==='/api/snapshot'&&request.method==='GET')return await snapshot(env.DB,user);
+ if(path==='/api/notifications'&&request.method==='GET'){const rows=(await env.DB.prepare('SELECT id,recipient_id,actor_id,kind,resource_id,title,message,priority,created_at,read_at FROM notifications WHERE recipient_id=? ORDER BY created_at DESC LIMIT 80').bind(user.person_id).all()).results;return json({notifications:rows});}
+ if(path==='/api/profile'&&request.method==='POST')return await updateV16Profile(env.DB,user,request);
+ if(path==='/api/share/prepare'&&request.method==='POST')return await v16Share(env.DB,user,request);
+ if(path==='/api/push/config'&&request.method==='GET')return json({available:!!(env.GW_VAPID_PUBLIC_KEY&&env.GW_VAPID_PRIVATE_KEY),publicKey:env.GW_VAPID_PUBLIC_KEY||''});
+ if(path==='/api/push/subscribe'&&request.method==='POST')return await v16Subscribe(env.DB,user,request);
+ if(path==='/api/push/unsubscribe'&&request.method==='POST'){const b=await readBody(request);await env.DB.prepare('DELETE FROM push_subscriptions WHERE person_id=? AND endpoint=?').bind(user.person_id,String(b.endpoint||'')).run();return json({ok:true});}
  if(path.startsWith('/api/super/')){if(user.role!=='superadmin')return fail('Super administrateur requis.',403);if(path==='/api/super/overview'&&request.method==='GET')return await superOverview(env.DB);if(path==='/api/super/invite'&&request.method==='POST')return await inviteAdmin(env.DB,request);if(path==='/api/super/reinvite'&&request.method==='POST')return await reinviteAdmin(env.DB,request);if(path==='/api/super/toggle'&&request.method==='POST')return await toggleAdmin(env.DB,request);return fail('Route inconnue',404);}
  if(path==='/api/people/reinvite'&&request.method==='POST'){if(user.role!=='admin'&&user.role!=='superadmin')return fail('Administrateur requis.',403);return await reinviteEmployee(env.DB,request);}
- if(path==='/api/ops'&&request.method==='POST')return await operate(env.DB,user,request);
+ if(path==='/api/ops'&&request.method==='POST')return await operate(env.DB,user,request,env,ctx);
  return fail('Route inconnue.',404);
  }catch(e){const msg=String(e?.message||e);if(/UNIQUE constraint failed/.test(msg))return fail('Enregistrement déjà existant.',409);if(/constraint|invalid|invalide|Date invalide|numéro de téléphone/i.test(msg))return fail('Vérifie les informations saisies.',400);console.error('GW API error',e);if(path.startsWith('/api/')&&env.DB)await logEvent(env.DB,'error','server_exception',path).catch(()=>{});return fail('Erreur du serveur. Réessaie ou contacte le responsable.',500);}
  }};

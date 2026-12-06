@@ -1,0 +1,14 @@
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+const old=readFileSync(new URL('../gw-v15/cloudflare/schema.sql',import.meta.url),'utf8');
+const sql=readFileSync(new URL('./cloudflare/migration-v1.6.sql',import.meta.url),'utf8');
+const db=new DatabaseSync(':memory:');db.exec(old);
+db.prepare('INSERT INTO people(id,name,email,role) VALUES(?,?,?,?)').run('employee1','Employé historique','old@gw.test','employee');
+db.prepare('INSERT INTO tasks(id,title,employee_id,due_at,bonus_before) VALUES(?,?,?,?,?)').run('task1','Tâche déjà créée','employee1','2027-03-02T15:00:00Z','2027-03-02T14:00:00Z');
+db.exec(sql);
+assert.equal(db.prepare('SELECT COUNT(*) n FROM tasks').get().n,1);
+assert.equal(db.prepare('SELECT assignment_message FROM tasks WHERE id=?').get('task1').assignment_message,'');
+assert.deepEqual(['permanent_tasks','permanent_updates','notifications','push_subscriptions'].map(x=>db.prepare('SELECT count(*) n FROM sqlite_master WHERE type=\'table\' AND name=?').get(x).n),[1,1,1,1]);
+assert.equal(db.prepare('SELECT COUNT(*) n FROM people').get().n,1);
+console.log('PASS V1.6 migration: comptes et tâches préservés, nouveaux éléments créés.');

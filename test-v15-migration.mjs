@@ -1,0 +1,15 @@
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+const all=readFileSync(new URL('./cloudflare/schema.sql',import.meta.url),'utf8');
+const before=all.split('-- GW Suivi V1.5')[0];
+const migration=readFileSync(new URL('./cloudflare/migration-v1.5.sql',import.meta.url),'utf8');
+const db=new DatabaseSync(':memory:');db.exec(before);
+db.prepare('INSERT INTO people (id,name,email,role) VALUES (?,?,?,?)').run('person_existing','Existing worker','existing@gw.test','employee');
+db.prepare('INSERT INTO tasks (id,title,employee_id,due_at,bonus_before) VALUES (?,?,?,?,?)').run('task_existing','Existing task','person_existing','2027-01-25T10:00:00.000Z','2027-01-25T10:00:00.000Z');
+db.exec(migration);db.exec(migration);
+assert.equal(db.prepare('SELECT COUNT(*) n FROM tasks').get().n,1);
+assert.equal(db.prepare('SELECT COUNT(*) n FROM people').get().n,1);
+assert(db.prepare('PRAGMA table_info(incidents)').all().some(x=>x.name==='prevention_plan'));
+assert(db.prepare('PRAGMA index_list(incidents)').all().some(x=>x.name==='idx_incidents_target'));
+console.log('PASS V1.5 migration: existing accounts/tasks retained, idempotent incident table + indexes.');

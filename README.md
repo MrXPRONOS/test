@@ -1,8 +1,14 @@
-# GW Suivi — Greatness Winner · V1.9
+# Livraison des travaux — V1.10
+
+Dans **Soumettre le travail**, coche **C’est fait** ; la note et les fichiers sont facultatifs. Un designer peut déposer plusieurs images/PDF/fichiers sources sans dégradation de qualité. Les fichiers livrables apparaissent séparément des modèles et références, avec un bouton de téléchargement accessible au demandeur ou aux administrateurs autorisés. La notification interne avertit l’auteur de la mission. Si les fichiers échouent à l’envoi, la tâche n’est pas marquée comme soumise.
+
+Voir `RELEASE-V1.10.md` pour les limites et la migration additive.
+
+# GW Suivi — Greatness Winner · V1.10
 
 Application PWA de gestion des employés, tâches, responsabilités permanentes, incidents et notifications. Déploiement : **https://gw-suivi.pages.dev**. GitHub : **https://github.com/MrXPRONOS/test**.
 
-**État de publication :** V1.9 **déployée avec succès en production** sur Cloudflare Pages le 7 décembre 2026 (projet `gw-suivi`, domaine `gw-suivi.pages.dev`, déploiement `34c611b4-6ae7-4810-9033-59c711556418`). La migration additive V1.9 et la liaison KV `TASK_FILES` sont appliquées, et les 5 membres, 4 comptes actifs et 2 tâches existantes sont conservés. V1.8 avait été déployée le 6 décembre 2026 (projet `gw-suivi`, domaine `gw-suivi.pages.dev`, déploiement `1900c58a-48c6-430d-b393-1b0034da9b35`). La migration additive V1.8 a été appliquée dans D1 et les quatre membres existants sont conservés. Les essais sur navigateur et les livraisons Push réelles sur les différents appareils restent à vérifier.
+**État de publication :** V1.10 **déployée avec succès en production** sur Cloudflare Pages le 7 décembre 2026 (projet `gw-suivi`, domaine `gw-suivi.pages.dev`, déploiement `34c611b4-6ae7-4810-9033-59c711556418`). La migration additive V1.9 et la liaison KV `TASK_FILES` sont appliquées, et les 5 membres, 4 comptes actifs et 2 tâches existantes sont conservés. V1.8 avait été déployée le 6 décembre 2026 (projet `gw-suivi`, domaine `gw-suivi.pages.dev`, déploiement `1900c58a-48c6-430d-b393-1b0034da9b35`). La migration additive V1.8 a été appliquée dans D1 et les quatre membres existants sont conservés. Les essais sur navigateur et les livraisons Push réelles sur les différents appareils restent à vérifier.
 
 
 

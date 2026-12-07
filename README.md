@@ -1,6 +1,6 @@
 # GW Suivi — Greatness Winner V1.11
 
-**Production :** https://gw-suivi.pages.dev — **V1.11 déployée avec succès le 7 décembre 2026**, déploiement Cloudflare Pages `745cee68-b4b0-4e4a-a738-0f27de4a23e4`. Le Worker utilise la base Cloudflare D1 `gw-suivi-production` et le stockage privé KV `gw-suivi-private-attachments-v1`, sans modifier les comptes et tâches existants.
+**Production :** https://gw-suivi.pages.dev — **V1.11 déployée avec succès le 7 décembre 2026**, déploiement Cloudflare Pages `165cd24c-27f4-4939-8d0c-19f2521332cd`. Le Worker utilise la base Cloudflare D1 `gw-suivi-production` et le stockage privé KV `gw-suivi-private-attachments-v1`, sans modifier les comptes et tâches existants.
 
 ## Soumettre une tâche avec ou sans livrable
 

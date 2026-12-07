@@ -87,6 +87,7 @@ assert.equal((await uploadVoice(stranger.token,'correction')).status,403,'Unrela
 assert.equal((await uploadVoice(owner,'correction','delivery')).status,403,'Correction notes must be requester references and cannot be deposited as delivery by the requester');
 const voiceRes=await uploadVoice(owner,'correction');assert.equal(voiceRes.status,201,await voiceRes.clone().text());
 const voiceInfo=(await voiceRes.json()).attachment;assert.equal(voiceInfo.voice_context,'correction');assert.equal(voiceInfo.purpose,'reference');
+const voiceSnapshot=await json('/api/snapshot',{token:owner});assert.equal(voiceSnapshot.attachments.find(x=>x.id===voiceInfo.id).voice_context,'correction','Sync carries the correction voice label');
 assert.deepEqual(Buffer.from(await(await request('/api/files/'+voiceInfo.id,{token:designer.token})).arrayBuffer()),voiceBytes,'Voice is unmodified');
 assert.equal((await request('/api/files/'+voiceInfo.id,{token:stranger.token})).status,403,'Unrelated staff cannot listen');
 assert.equal((await review(owner,correctionTask,'changes_requested')).code,200,'Audio-only correction accepted');

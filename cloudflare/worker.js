@@ -58,7 +58,7 @@ async function checkContactsUnique(db,c,excludePerson=''){
 }
 
 function dateISO(value){const n=Date.parse(value); if(!Number.isFinite(n))throw new Error('Date invalide');return new Date(n).toISOString();}
-function validateTask(t){const title=safeText(t.title,130),desc=safeText(t.description,3000),employee_id=String(t.employee_id||'');const due_at=dateISO(t.due_at),bonus_before=dateISO(t.bonus_before||t.due_at);const priority=['low','normal','high'].includes(t.priority)?t.priority:'normal';const bonus_amount=Number(t.bonus_amount||0);if(!title||!employee_id||bonus_before>due_at||!Number.isInteger(bonus_amount)||bonus_amount<0||bonus_amount>100000000)throw new Error('Informations de tâche invalides');return {title,description:desc,employee_id,due_at,bonus_before,priority,bonus_amount};}
+function validateTask(t){const title=safeText(t.title,130),desc=safeText(t.description,3000),employee_id=String(t.employee_id||'');const due_at=dateISO(t.due_at),bonus_before=dateISO(t.bonus_before||t.due_at);const priority=['low','normal','high'].includes(t.priority)?t.priority:'normal';const brief_text=safeText(t.brief_text,12000),instructions=safeText(t.instructions,5000);const bonus_amount=Number(t.bonus_amount||0);if(!title||!employee_id||bonus_before>due_at||!Number.isInteger(bonus_amount)||bonus_amount<0||bonus_amount>100000000)throw new Error('Informations de tâche invalides');return {title,description:desc,brief_text,instructions,employee_id,due_at,bonus_before,priority,bonus_amount};}
 async function readBody(request){const size=Number(request.headers.get('content-length')||0);if(size>30000)throw new Error('Requête trop volumineuse');const t=await request.text();if(t.length>30000)throw new Error('Requête trop volumineuse');return JSON.parse(t||'{}');}
 async function auth(req,db){const raw=(req.headers.get('authorization')||'').match(/^Bearer ([a-zA-Z0-9_-]{30,})$/)?.[1];if(!raw)return null;const token_hash=await digest(raw);return await db.prepare(`SELECT a.id AS user_id, a.email AS email, a.phone AS phone, p.id AS person_id, CASE WHEN p.is_superadmin=1 THEN 'superadmin' ELSE p.role END AS role, p.name AS name FROM sessions s JOIN accounts a ON a.id=s.user_id JOIN people p ON p.user_id=a.id WHERE s.token_hash=? AND s.expires_at>? AND p.active=1`).bind(token_hash,nowSec()).first();}
 async function makeSession(db,user){const raw=hex(crypto.getRandomValues(new Uint8Array(32)));const exp=nowSec()+14*86400;await db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').bind(await digest(raw),user.id,exp).run();return {access_token:raw,expires_at:exp,user:{id:user.id,email:publicEmail(user.email),phone:user.phone||''}};}
@@ -253,6 +253,66 @@ async function v16Subscribe(db,user,req){
 }
 // -- End GW V1.6 --
 
+// Private, authenticated task attachments. Backed by dedicated Workers KV (R2-compatible design).
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_FILE_COUNT = 12;
+const MAX_TASK_FILE_BYTES = 48 * 1024 * 1024;
+const FILE_EXTENSIONS = new Set(['png','jpg','jpeg','webp','gif','pdf','doc','docx','txt','csv','xls','xlsx','ppt','pptx','zip','psd','ai','svg']);
+const IMAGE_EXTENSIONS = new Set(['png','jpg','jpeg','webp','gif']);
+function safeFileName(value){return String(value||'fichier').split(/[\\/]/).pop().replace(/[\x00-\x1f\x7f"<>]/g,'_').trim().slice(0,145) || 'fichier';}
+function fileExt(name){return String(name).split('.').pop().toLowerCase();}
+function attachmentPublic(a){return {id:a.id,task_id:a.task_id,task_kind:a.task_kind,filename:a.filename,mime_type:a.mime_type,size:a.size,created_at:a.created_at,uploader_id:a.uploader_id};}
+async function attachmentTask(db,user,kind,taskId){
+ if(!['task','permanent'].includes(kind)||!/^[0-9a-zA-Z-]{8,100}$/.test(String(taskId||'')))return null;
+ const table=kind==='task'?'tasks':'permanent_tasks';
+ const task=await db.prepare(`SELECT id,created_by,employee_id FROM ${table} WHERE id=?`).bind(taskId).first();
+ if(!task)return null;
+ const canRead=['admin','superadmin'].includes(user.role)||task.created_by===user.person_id||task.employee_id===user.person_id;
+ return canRead?{task,canEdit:['admin','superadmin'].includes(user.role)||task.created_by===user.person_id}:null;
+}
+async function taskFileUpload(env,user,req){
+ if(!env.TASK_FILES)return fail('Stockage des fichiers indisponible. Réessaie plus tard.',503);
+ const url=new URL(req.url),kind=url.searchParams.get('kind'),taskId=url.searchParams.get('id');
+ const access=await attachmentTask(env.DB,user,kind,taskId);
+ if(!access)return fail('Tâche inaccessible.',403);
+ if(!access.canEdit)return fail('Seul le demandeur ou un administrateur peut joindre des fichiers.',403);
+ const length=Number(req.headers.get('content-length')||0);
+ if(length>MAX_FILE_BYTES+200000)return fail('Fichier trop volumineux (8 Mo maximum).',413);
+ const body=await req.formData(),file=body.get('file');
+ if(!file || typeof file.arrayBuffer!=='function'||!file.name)return fail('Choisis un fichier valide.',400);
+ if(file.size<=0||file.size>MAX_FILE_BYTES)return fail('Chaque fichier doit être compris entre 1 octet et 8 Mo.',413);
+ const name=safeFileName(file.name),ext=fileExt(name);
+ if(!FILE_EXTENSIONS.has(ext))return fail('Type de fichier non pris en charge. Images, PDF, Office, ZIP et fichiers graphiques sont acceptés.',415);
+ const existing=await env.DB.prepare('SELECT count(*) AS n,COALESCE(sum(size),0) AS total FROM task_attachments WHERE task_kind=? AND task_id=?').bind(kind,taskId).first();
+ if(Number(existing.n)>=MAX_FILE_COUNT)return fail('12 pièces jointes maximum par tâche.',409);
+ if(Number(existing.total)+file.size>MAX_TASK_FILE_BYTES)return fail('Total des pièces jointes limité à 48 Mo par tâche.',413);
+ const mime=String(file.type||'application/octet-stream').slice(0,120);
+ const id=uuid(),key=`gw-task-file/${kind}/${taskId}/${id}`,stamp=now();
+ const buffer=await file.arrayBuffer();
+ await env.TASK_FILES.put(key,buffer);
+ try{await env.DB.prepare('INSERT INTO task_attachments(id,task_id,task_kind,filename,mime_type,size,storage_key,uploader_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)').bind(id,taskId,kind,name,mime,file.size,key,user.person_id,stamp).run();}
+ catch(e){await env.TASK_FILES.delete(key).catch(()=>{});throw e;}
+ return json({attachment:attachmentPublic({id,task_id:taskId,task_kind:kind,filename:name,mime_type:mime,size:file.size,uploader_id:user.person_id,created_at:stamp})},201);
+}
+async function taskFileAccess(env,user,id,method){
+ if(!/^[a-f0-9-]{25,80}$/.test(id))return fail('Pièce jointe invalide.',400);
+ const f=await env.DB.prepare('SELECT * FROM task_attachments WHERE id=?').bind(id).first();
+ if(!f)return fail('Fichier introuvable.',404);
+ const access=await attachmentTask(env.DB,user,f.task_kind,f.task_id);
+ if(!access)return fail('Accès refusé à ce fichier.',403);
+ if(method==='DELETE'){
+  if(!access.canEdit)return fail('Suppression réservée au demandeur ou à un administrateur.',403);
+  if(!env.TASK_FILES)return fail('Stockage temporairement indisponible.',503);
+  await env.TASK_FILES.delete(f.storage_key);
+  await env.DB.prepare('DELETE FROM task_attachments WHERE id=?').bind(id).run();
+  return json({ok:true});
+ }
+ if(!env.TASK_FILES)return fail('Stockage temporairement indisponible.',503);
+ const binary=await env.TASK_FILES.get(f.storage_key,'arrayBuffer');
+ if(!binary)return fail('Fichier en cours de disponibilité sur le réseau. Réessaie dans quelques instants.',503);
+ const fileName=String(f.filename||'fichier').replace(/[\\"\r\n]/g,'_').replace(/[^\x20-\x7e]/g,'_');
+ return new Response(binary,{headers:{'Content-Type':'application/octet-stream','Content-Disposition':`attachment; filename="${fileName}"; filename*=UTF-8''${encodeURIComponent(f.filename)}`,'Content-Length':String(f.size),'Cache-Control':'private, no-store, max-age=0','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox",'Cross-Origin-Resource-Policy':'same-origin'}});
+}
 async function snapshot(db,user){
  // Directory visible to every logged-in member: names/roles only for colleagues.
  // Personal contact details and login IDs remain private from other employees.
@@ -278,7 +338,14 @@ async function snapshot(db,user){
  const pIds=permanent.map(x=>x.id);let permanentUpdates=[];
  if(pIds.length){const placeholders=pIds.map(()=>'?').join(',');permanentUpdates=(await db.prepare('SELECT * FROM permanent_updates WHERE task_id IN ('+placeholders+') ORDER BY created_at DESC LIMIT 200').bind(...pIds).all()).results;}
  const notifications=(await db.prepare('SELECT id,recipient_id,actor_id,kind,resource_id,title,message,priority,created_at,read_at FROM notifications WHERE recipient_id=? ORDER BY created_at DESC LIMIT 80').bind(user.person_id).all()).results;
- return json({people,tasks,incidents,permanent,permanentUpdates,notifications});
+ let attachments=[];
+ for(const [kind,items] of [['task',tasks],['permanent',permanent]]){
+  const visibleIds=items.map(t=>t.id);
+  for(let start=0;start<visibleIds.length;start+=75){const ids=visibleIds.slice(start,start+75);const query=`SELECT id,task_id,task_kind,filename,mime_type,size,created_at,uploader_id FROM task_attachments WHERE task_kind=? AND task_id IN (${ids.map(()=>'?').join(',')}) ORDER BY created_at ASC`;
+   attachments.push(...(await db.prepare(query).bind(kind,...ids).all()).results);
+  }
+ }
+ return json({people,tasks,incidents,permanent,permanentUpdates,notifications,attachments});
 }
 async function operate(db,user,req,env,ctx){const b=await readBody(req),op=b.op||{},type=op.type;const admin=user.role==='admin'||user.role==='superadmin';const stamp=now();
  if(type==='person_upsert'){
@@ -331,12 +398,12 @@ async function operate(db,user,req,env,ctx){const b=await readBody(req),op=b.op|
   await db.prepare('UPDATE incidents SET occurrence_count=occurrence_count+1,updated_at=? WHERE id=?').bind(stamp,id).run();return json({ok:true});
  }
  if(type==='permanent_create'){
-  const t=op.task||{},id=String(t.id||''),title=safeText(t.title,130),desc=safeText(t.description,3000),target=String(t.employee_id||''),priority=['low','normal','high'].includes(t.priority)?t.priority:'normal',message=safeText(t.assignment_message,800);
+  const t=op.task||{},id=String(t.id||''),title=safeText(t.title,130),desc=safeText(t.description,3000),target=String(t.employee_id||''),priority=['low','normal','high'].includes(t.priority)?t.priority:'normal',message=safeText(t.assignment_message,800),brief_text=safeText(t.brief_text,12000),instructions=safeText(t.instructions,5000);
   if(!id||id.length>100||!title||!target)return fail('Indique la mission et son destinataire.');
   const prev=await db.prepare('SELECT created_by FROM permanent_tasks WHERE id=?').bind(id).first();if(prev)return prev.created_by===user.person_id?json({ok:true,existing:true}):fail('Identifiant déjà attribué.',409);
   const p=await db.prepare('SELECT id FROM people WHERE id=? AND active=1').bind(target).first();if(!p)return fail('Destinataire introuvable.',404);
   const daily=await db.prepare('SELECT COUNT(*) n FROM permanent_tasks WHERE created_by=? AND created_at>?').bind(user.person_id,new Date(Date.now()-86400000).toISOString()).first();if(daily?.n>=60)return fail('Trop de responsabilités attribuées aujourd’hui.',429);
-  await db.prepare("INSERT INTO permanent_tasks(id,title,description,employee_id,created_by,priority,assignment_message,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'active',?,?)").bind(id,title,desc,target,user.person_id,priority,message,stamp,stamp).run();
+  await db.prepare("INSERT INTO permanent_tasks(id,title,description,employee_id,created_by,priority,assignment_message,status,created_at,updated_at,brief_text,instructions) VALUES(?,?,?,?,?,?,?,'active',?,?,?,?)").bind(id,title,desc,target,user.person_id,priority,message,stamp,stamp,brief_text,instructions).run();
   if(op.notify_app!==false)await createV16Notice(db,env,ctx,{recipient:target,actor:user.person_id,kind:'permanent',resourceId:id,title:'Responsabilité permanente : '+title,message:message||desc||'Une nouvelle responsabilité te concerne.'});
   return json({ok:true});
  }
@@ -367,8 +434,8 @@ async function operate(db,user,req,env,ctx){const b=await readBody(req),op=b.op|
   if(!assignee)return fail('Destinataire introuvable ou désactivé.',404);
   if(v.bonus_amount>0 && (!admin||assignee.role!=='employee'||assignee.is_superadmin))return fail('Les primes sont réservées aux tâches des employés et aux administrateurs.',403);
   const personal=safeText(t.assignment_message,800);
-  await db.prepare(`INSERT INTO tasks(id,title,description,employee_id,created_by,due_at,priority,bonus_amount,bonus_before,status,created_at,updated_at,assignment_message) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-   .bind(id,v.title,v.description,v.employee_id,user.person_id,v.due_at,v.priority,v.bonus_amount,v.bonus_before,'todo',stamp,stamp,personal).run();
+  await db.prepare(`INSERT INTO tasks(id,title,description,employee_id,created_by,due_at,priority,bonus_amount,bonus_before,status,created_at,updated_at,assignment_message,brief_text,instructions) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+   .bind(id,v.title,v.description,v.employee_id,user.person_id,v.due_at,v.priority,v.bonus_amount,v.bonus_before,'todo',stamp,stamp,personal,v.brief_text,v.instructions).run();
   if(op.notify_app!==false)await createV16Notice(db,env,ctx,{recipient:v.employee_id,actor:user.person_id,kind:'task',resourceId:id,title:'Nouvelle tâche : '+v.title,message:personal||v.description||'Une tâche t’a été attribuée.'});
   return json({ok:true});}
  if(type==='task_patch'){
@@ -386,7 +453,7 @@ async function operate(db,user,req,env,ctx){const b=await readBody(req),op=b.op|
   } else if(patch.status==='changes_requested'){
    if(t.status!=='submitted')return fail('La tâche n’est pas soumise.',409);status='changes_requested';admin_note=safeText(patch.admin_note,3000);if(!admin_note)return fail('Commentaire obligatoire.');bonus_awarded=0;bonus_override=0;approved_at=null;
   }else if(t.status==='approved'&&(v.bonus_amount!==t.bonus_amount||v.bonus_before!==t.bonus_before)){bonus_awarded=(t.submitted_at&&(t.submitted_at<=v.bonus_before||bonus_override))?v.bonus_amount:0;}
-  await db.prepare(`UPDATE tasks SET title=?,description=?,employee_id=?,due_at=?,priority=?,bonus_amount=?,bonus_before=?,status=?,submitted_at=?,client_submitted_at=?,employee_note=?,admin_note=?,approved_at=?,bonus_awarded=?,bonus_override=?,updated_at=?,assignment_message=? WHERE id=?`).bind(v.title,v.description,v.employee_id,v.due_at,v.priority,v.bonus_amount,v.bonus_before,status,submitted_at,client_submitted_at,employee_note,admin_note,approved_at,bonus_awarded,bonus_override,stamp,personal,id).run();return json({ok:true});}
+  await db.prepare(`UPDATE tasks SET title=?,description=?,employee_id=?,due_at=?,priority=?,bonus_amount=?,bonus_before=?,status=?,submitted_at=?,client_submitted_at=?,employee_note=?,admin_note=?,approved_at=?,bonus_awarded=?,bonus_override=?,updated_at=?,assignment_message=?,brief_text=?,instructions=? WHERE id=?`).bind(v.title,v.description,v.employee_id,v.due_at,v.priority,v.bonus_amount,v.bonus_before,status,submitted_at,client_submitted_at,employee_note,admin_note,approved_at,bonus_awarded,bonus_override,stamp,personal,v.brief_text,v.instructions,id).run();return json({ok:true});}
  if(type==='start_task'||type==='submit_task'){
   const id=String(op.id||'');const t=await db.prepare('SELECT * FROM tasks WHERE id=? AND employee_id=?').bind(id,user.person_id).first();if(!t)return fail('Tâche non autorisée.',403);
   if(type==='start_task'){
@@ -434,6 +501,8 @@ export default { async fetch(request,env,ctx){ const url=new URL(request.url);co
  const user=await auth(request,env.DB);if(!user)return fail('Session invalide. Reconnecte-toi.',401);
  if(path==='/api/auth/logout'&&request.method==='POST'){const raw=request.headers.get('authorization').slice(7);await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await digest(raw)).run();return json({ok:true});}
  if(path==='/api/snapshot'&&request.method==='GET')return await snapshot(env.DB,user);
+ if(path==='/api/files/upload'&&request.method==='POST')return await taskFileUpload(env,user,request);
+ if(path.startsWith('/api/files/')&&['GET','DELETE'].includes(request.method))return await taskFileAccess(env,user,path.slice('/api/files/'.length),request.method);
  if(path==='/api/notifications'&&request.method==='GET'){const rows=(await env.DB.prepare('SELECT id,recipient_id,actor_id,kind,resource_id,title,message,priority,created_at,read_at FROM notifications WHERE recipient_id=? ORDER BY created_at DESC LIMIT 80').bind(user.person_id).all()).results;return json({notifications:rows});}
  if(path==='/api/profile'&&request.method==='POST')return await updateV16Profile(env.DB,user,request);
  if(path==='/api/profile/password'&&request.method==='POST')return await changeProfilePassword(env.DB,user,request);

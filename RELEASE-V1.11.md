@@ -7,3 +7,4 @@
 - Nouvelle colonne `task_attachments.voice_context`, sans altérer les anciennes données.
 - Tests : rôles, permissions, fichiers audio identiques à l’original, prime facultative, cycles de correction et migration.
 - Les appareils doivent autoriser explicitement leur microphone ; l'enregistrement vocal n'est pas garanti sur tous les navigateurs.
+**Production vérifiée :** 7 décembre 2026, Cloudflare Pages `gw-suivi.pages.dev`, déploiement `745cee68-b4b0-4e4a-a738-0f27de4a23e4`, statut `success`. Migration D1 appliquée, base D1 et espace privé KV conservés, 5 membres / 4 comptes / 2 tâches. Les enregistrements réels de microphone restent à vérifier sur chaque appareil.

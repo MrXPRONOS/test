@@ -168,7 +168,8 @@ CREATE TABLE IF NOT EXISTS task_attachments (
  storage_key TEXT NOT NULL UNIQUE,
  uploader_id TEXT NOT NULL REFERENCES people(id),
  created_at TEXT NOT NULL,
- purpose TEXT NOT NULL DEFAULT 'reference' CHECK(purpose IN ('reference','delivery'))
+ purpose TEXT NOT NULL DEFAULT 'reference' CHECK(purpose IN ('reference','delivery')),
+ voice_context TEXT CHECK(voice_context IS NULL OR voice_context IN ('brief','submission','correction'))
 );
 CREATE INDEX IF NOT EXISTS idx_task_attachments ON task_attachments(task_kind,task_id,created_at);
 CREATE INDEX IF NOT EXISTS idx_task_attachments_purpose ON task_attachments(task_kind,task_id,purpose,created_at);

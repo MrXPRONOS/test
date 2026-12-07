@@ -129,3 +129,30 @@ Rôles : Super administrateur, administrateur, employé. Tous peuvent confier un
 - **Tests** : `node --experimental-sqlite --no-warnings test-v19-files.mjs` (upload, refus non autorisé, téléchargement, suppression, tâches ponctuelles/permanentes), `node test-v19-ui.cjs` (formulaire et boutons dans les trois rôles), `node --experimental-sqlite --no-warnings test-v19-migration.mjs` (préservation des anciens comptes/tâches). Les tests de profil et les tests des versions précédentes restent disponibles.
 
 **Réserve V1.8 toujours en vigueur** : l'e-mail et le téléphone peuvent être modifiés avec le mot de passe actuel, mais la propriété des nouvelles coordonnées n'est pas encore vérifiée par OTP ; l'intégration d'un service d'envoi et de vérification devra être faite avant de considérer cela comme une authentification forte des coordonnées. Le transfert WhatsApp/e-mail de tâches continue d'ouvrir un message prérempli sans envoi automatique.
+
+## V1.11 — Validation par le demandeur et notes vocales (7 décembre 2026)
+
+### Circuit de validation final
+
+1. Le **destinataire/exécutant** reçoit la tâche, réalise le travail et clique sur **Soumettre le travail**. Il coche **C'est fait** et peut joindre une note, des fichiers et/ou une note vocale.
+2. La tâche passe à **À valider** et le **demandeur (créateur `tasks.created_by`)** reçoit une notification.
+3. **Seul le demandeur**, qu'il soit employé, responsable ou Super admin, dispose de **Valider** et **Demander une modification** sur cette tâche. Un administrateur qui n'est pas le demandeur ne peut pas remplacer son jugement. Cela est imposé dans l'API D1, pas seulement dans l'interface.
+4. Si le demandeur réclame des modifications, il renseigne un commentaire, joint un **audio**, ou les deux. L'exécutant est notifié, retrouve les consignes écrites/vocales et peut soumettre de nouveau. Le demandeur est également notifié lors de la nouvelle soumission.
+5. Si le travail convient, le demandeur le valide. Le destinataire en est notifié. Les règles de primes facultatives demeurent calculées côté serveur ; seule une personne ayant les droits d'administration peut autoriser une dérogation de prime.
+
+### Notes vocales
+
+- Les trois formulaires **Créer une tâche**, **Soumettre le travail** et **Demander une modification** incluent un enregistreur **Démarrer / Arrêter** (microphone demandé uniquement après clic), une écoute avant envoi et un import alternatif de fichier audio.
+- L'enregistrement est limité à **90 secondes**. Les fichiers audio `webm`, `ogg`, `mp3`, `m4a`, `wav`, `aac`, `opus`, `mp4` sont acceptés dans la limite de **8 Mo par fichier**, et comptent dans le plafond existant de **12 fichiers / 48 Mo** par tâche.
+- Aucun encodage, recompression ni conversion serveur : le fichier binaire d'origine est stocké dans l'espace KV privé existant. Un bouton **Écouter** est affiché sur la tâche. L'option **Télécharger** reste disponible.
+- Les métadonnées sont enregistrées avec le champ nullable `task_attachments.voice_context` (`brief`, `submission`, `correction`) ; les fichiers historiques ont la valeur `NULL` et restent intacts.
+- La note vocale de correction, si elle remplace le texte, doit avoir été envoyée par le demandeur **après la soumission concernée**, et la tâche doit être en état `submitted` au moment de l'ajout.
+- Les enregistrements requièrent un navigateur HTTPS compatible avec `MediaRecorder` et une autorisation explicite du microphone. Sur un navigateur non compatible, l'utilisateur peut **importer un fichier audio** ; cela ne garantit pas la compatibilité de lecture de tous les codecs sur tous les appareils.
+- Les fichiers audio, les notes écrites et les fichiers joints ne sont visibles que par les collaborateurs autorisés sur la tâche, ainsi que les responsables ayant accès à la supervision des tâches. **La validation elle-même est réservée au demandeur.**
+
+### Déploiement V1.11
+
+- Appliquer **une seule fois** `cloudflare/migration-v1.11.sql` sur la D1 `gw-suivi-production`, puis déployer `cloudflare/worker-bundled.js` comme `_worker.js` dans le projet Pages `gw-suivi`.
+- Conserver le binding D1 `DB`, le binding Workers KV `TASK_FILES` et les variables Push existantes.
+- Reconstruire les assets avant le déploiement : `python cloudflare/build-bundle.py`.
+- Tests dédiés : `node --experimental-sqlite test-v21-review-voice.mjs`, `node --experimental-sqlite test-v21-migration.mjs`, `node test-v21-ui.cjs`. Les suites V1.10 et V1.8 restent compatibles.

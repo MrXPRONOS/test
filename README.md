@@ -1,6 +1,6 @@
-# GW Suivi — Greatness Winner V1.10
+# GW Suivi — Greatness Winner V1.11
 
-**Production :** https://gw-suivi.pages.dev — **V1.10 déployée avec succès le 7 décembre 2026**, déploiement Cloudflare Pages `f6643ba9-a249-47de-964a-ba7eec679b32`. Le Worker utilise la base Cloudflare D1 `gw-suivi-production` et le stockage privé KV `gw-suivi-private-attachments-v1`, sans modifier les comptes et tâches existants.
+**Production :** https://gw-suivi.pages.dev — **V1.11 déployée avec succès le 7 décembre 2026**, déploiement Cloudflare Pages `745cee68-b4b0-4e4a-a738-0f27de4a23e4`. Le Worker utilise la base Cloudflare D1 `gw-suivi-production` et le stockage privé KV `gw-suivi-private-attachments-v1`, sans modifier les comptes et tâches existants.
 
 ## Soumettre une tâche avec ou sans livrable
 
@@ -152,7 +152,7 @@ Rôles : Super administrateur, administrateur, employé. Tous peuvent confier un
 
 ### Déploiement V1.11
 
-- Appliquer **une seule fois** `cloudflare/migration-v1.11.sql` sur la D1 `gw-suivi-production`, puis déployer `cloudflare/worker-bundled.js` comme `_worker.js` dans le projet Pages `gw-suivi`.
+- **Déjà effectué en production** : `cloudflare/migration-v1.11.sql` appliquée à D1 `gw-suivi-production` avant le déploiement du Worker. Ne pas relancer cette migration.
 - Conserver le binding D1 `DB`, le binding Workers KV `TASK_FILES` et les variables Push existantes.
 - Reconstruire les assets avant le déploiement : `python cloudflare/build-bundle.py`.
 - Tests dédiés : `node --experimental-sqlite test-v21-review-voice.mjs`, `node --experimental-sqlite test-v21-migration.mjs`, `node test-v21-ui.cjs`. Les suites V1.10 et V1.8 restent compatibles.

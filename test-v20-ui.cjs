@@ -1,0 +1,14 @@
+const fs=require('fs'),assert=require('node:assert/strict'),vm=require('node:vm');
+const source=fs.readFileSync(__dirname+'/app.js','utf8').replace(/boot\(\)\.catch\([\s\S]*?\);\s*$/,'');
+for(const role of ['employee','admin','superadmin']){
+ let html='';const root={set innerHTML(v){html=v},get innerHTML(){return html}},handlers={};
+ const document={querySelector:s=>s==='#app'?root:null,body:{append(){},classList:{toggle(){}}},createElement:()=>({className:'',textContent:'',append(){},remove(){}}),addEventListener(name,fn){handlers[name]=fn},hidden:false};
+ const context=vm.createContext({document,window:{GW_CONFIG:{cloudflareApi:true},addEventListener(){},scrollTo(){}},navigator:{onLine:true,clipboard:{writeText:async()=>{}}},localStorage:{getItem(){return null},setItem(){},removeItem(){}},crypto:require('node:crypto').webcrypto,Date,Intl,Promise,JSON,String,Number,Boolean,Math,Array,Object,Set,URL,URLSearchParams,console,confirm(){return true},setTimeout(){},setInterval(){},indexedDB:undefined});vm.runInContext(source,context);
+ vm.runInContext(`app.ready=true;app.session={user:{id:'user1'},access_token:'token'};app.meId='designer';app.people=[{id:'designer',user_id:'user1',name:'Designer',role:'${role}',active:1},{id:'creator',name:'Demandeur',role:'admin',active:1},{id:'stranger',name:'Autre',role:'employee',active:1}];app.tasks=[{id:'task-001',title:'Créer une affiche',description:'Créer une affiche en HD',employee_id:'designer',created_by:'creator',due_at:new Date(Date.now()+86400000).toISOString(),priority:'normal',bonus_amount:0,status:'todo',employee_note:''}];app.attachments=[{id:'ref-1',task_id:'task-001',task_kind:'task',filename:'modele.png',mime_type:'image/png',size:1280,uploader_id:'creator'},{id:'deliver-1',task_id:'task-001',task_kind:'task',filename:'affiche-HD.pdf',mime_type:'application/pdf',size:4096,purpose:'delivery',uploader_id:'designer'}];app.view='tasks';app.scope='received';render();`,context);
+ assert(html.includes('Livrables déposés'),role);assert(html.includes('Fichiers de référence'),role);assert(html.includes('affiche-HD.pdf'),role);assert(html.includes('modele.png'),role);
+ vm.runInContext("app.modal={type:'submit',id:'task-001'};render()",context);
+ assert(html.includes('C’est fait'),role);assert(html.includes('id="delivery-completed"'),role);assert(html.includes('type="checkbox"'),role);assert(html.includes('name="done"'),role);assert(html.includes('id="delivery-files"'),role);assert(html.includes('multiple'),role);assert(html.includes('name="employee_note"'),role);
+ assert(!/name="employee_note"\s+required/.test(html),'note must be optional');
+ vm.runInContext("app.modal=null;app.tasks[0].status='submitted';app.view='tasks';render();",context);assert(html.includes('en attente de validation'),role);
+ console.log('PASS V1.10 UI',role);
+}

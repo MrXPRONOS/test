@@ -348,7 +348,7 @@ async function snapshot(db,user){
  let attachments=[];
  for(const [kind,items] of [['task',tasks],['permanent',permanent]]){
   const visibleIds=items.map(t=>t.id);
-  for(let start=0;start<visibleIds.length;start+=75){const ids=visibleIds.slice(start,start+75);const query=`SELECT id,task_id,task_kind,filename,mime_type,size,created_at,uploader_id,purpose FROM task_attachments WHERE task_kind=? AND task_id IN (${ids.map(()=>'?').join(',')}) ORDER BY created_at ASC`;
+  for(let start=0;start<visibleIds.length;start+=75){const ids=visibleIds.slice(start,start+75);const query=`SELECT id,task_id,task_kind,filename,mime_type,size,created_at,uploader_id,purpose,voice_context FROM task_attachments WHERE task_kind=? AND task_id IN (${ids.map(()=>'?').join(',')}) ORDER BY created_at ASC`;
    attachments.push(...(await db.prepare(query).bind(kind,...ids).all()).results);
   }
  }

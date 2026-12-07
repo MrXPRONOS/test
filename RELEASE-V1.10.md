@@ -11,4 +11,4 @@
 - ⚠️ Limites de stockage héritées de V1.9 : 8 Mo par fichier, 12 fichiers et 48 Mo par tâche, références et livrables confondus. Le stockage KV est privé mais la disponibilité immédiate peut varier.
 - ⚠️ Pièces jointes nécessitent Internet ; la case C’est fait et la note peuvent être soumises hors ligne et synchronisées après reconnexion.
 
-Déploiement : appliquer `cloudflare/migration-v1.10.sql` à D1 puis déployer `_worker.js` sur Cloudflare Pages `gw-suivi`.
+**Production confirmée le 7 décembre 2026 :** migration V1.10 appliquée dans D1 et déploiement Cloudflare Pages `f6643ba9-a249-47de-964a-ba7eec679b32` réussi. Ne pas rejouer la migration sur cette base.

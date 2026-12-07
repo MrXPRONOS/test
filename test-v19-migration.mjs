@@ -1,0 +1,17 @@
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+const root=new URL('.',import.meta.url),sqlite=new DatabaseSync(':memory:');
+let legacy=readFileSync(new URL('cloudflare/schema.sql',root),'utf8');
+legacy=legacy.replaceAll("  brief_text TEXT NOT NULL DEFAULT '',\n",'').replaceAll("  instructions TEXT NOT NULL DEFAULT '',\n",'').replaceAll(" brief_text TEXT NOT NULL DEFAULT '',\n",'').replaceAll(" instructions TEXT NOT NULL DEFAULT '',\n",'');
+legacy=legacy.slice(0,legacy.indexOf('-- V1.9 : nouvelle base uniquement.'));
+sqlite.exec(legacy);
+sqlite.prepare("INSERT INTO people(id,name,email,role) VALUES('old-person','Ancien employé','test@example.org','employee')").run();
+sqlite.prepare("INSERT INTO tasks(id,title,employee_id,due_at,bonus_before) VALUES('old-task','Ancienne affiche','old-person','2027-01-01T00:00:00Z','2027-01-01T00:00:00Z')").run();
+sqlite.prepare("INSERT INTO permanent_tasks(id,title,employee_id,created_by,created_at,updated_at) VALUES('old-perm','Support clients','old-person','old-person',datetime('now'),datetime('now'))").run();
+sqlite.exec(readFileSync(new URL('cloudflare/migration-v1.9.sql',root),'utf8'));
+const old=sqlite.prepare("SELECT brief_text,instructions,title FROM tasks WHERE id='old-task'").get();assert.equal(old.brief_text,'');assert.equal(old.title,'Ancienne affiche');
+assert.equal(sqlite.prepare("SELECT title,instructions FROM permanent_tasks WHERE id='old-perm'").get().title,'Support clients');
+assert(sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='task_attachments'").get());
+assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM people').get().n,1);
+console.log('PASS V1.9 migration: old people, tasks and permanents preserved; new columns and private file table available.');

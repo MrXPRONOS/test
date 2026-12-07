@@ -257,11 +257,11 @@ async function v16Subscribe(db,user,req){
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_FILE_COUNT = 12;
 const MAX_TASK_FILE_BYTES = 48 * 1024 * 1024;
-const FILE_EXTENSIONS = new Set(['png','jpg','jpeg','webp','gif','pdf','doc','docx','txt','csv','xls','xlsx','ppt','pptx','zip','psd','ai','svg']);
+const FILE_EXTENSIONS = new Set(['png','jpg','jpeg','webp','gif','pdf','doc','docx','txt','csv','xls','xlsx','ppt','pptx','zip','psd','ai','svg','webm','ogg','mp3','m4a','wav','aac','opus','mp4']);
 const IMAGE_EXTENSIONS = new Set(['png','jpg','jpeg','webp','gif']);
 function safeFileName(value){return String(value||'fichier').split(/[\\/]/).pop().replace(/[\x00-\x1f\x7f"<>]/g,'_').trim().slice(0,145) || 'fichier';}
 function fileExt(name){return String(name).split('.').pop().toLowerCase();}
-function attachmentPublic(a){return {id:a.id,task_id:a.task_id,task_kind:a.task_kind,filename:a.filename,mime_type:a.mime_type,size:a.size,created_at:a.created_at,uploader_id:a.uploader_id,purpose:a.purpose||'reference'};}
+function attachmentPublic(a){return {id:a.id,task_id:a.task_id,task_kind:a.task_kind,filename:a.filename,mime_type:a.mime_type,size:a.size,created_at:a.created_at,uploader_id:a.uploader_id,purpose:a.purpose||'reference',voice_context:a.voice_context||null};}
 async function attachmentTask(db,user,kind,taskId){
  if(!['task','permanent'].includes(kind)||!/^[0-9a-zA-Z-]{8,100}$/.test(String(taskId||'')))return null;
  const table=kind==='task'?'tasks':'permanent_tasks';
@@ -272,7 +272,8 @@ async function attachmentTask(db,user,kind,taskId){
 }
 async function taskFileUpload(env,user,req){
  if(!env.TASK_FILES)return fail('Stockage des fichiers indisponible. Réessaie plus tard.',503);
- const url=new URL(req.url),kind=url.searchParams.get('kind'),taskId=url.searchParams.get('id'),purpose=url.searchParams.get('purpose')||'reference';
+ const url=new URL(req.url),kind=url.searchParams.get('kind'),taskId=url.searchParams.get('id'),purpose=url.searchParams.get('purpose')||'reference',voiceContext=url.searchParams.get('voice_context')||'';
+ if(voiceContext&&!['brief','submission','correction'].includes(voiceContext))return fail('Contexte vocal invalide.',400);
  if(!['reference','delivery'].includes(purpose))return fail('Catégorie de fichier invalide.',400);
  if(purpose==='delivery'&&kind!=='task')return fail('Les livrables sont réservés aux tâches ponctuelles.',400);
  const access=await attachmentTask(env.DB,user,kind,taskId);
@@ -285,6 +286,7 @@ async function taskFileUpload(env,user,req){
  if(!file || typeof file.arrayBuffer!=='function'||!file.name)return fail('Choisis un fichier valide.',400);
  if(file.size<=0||file.size>MAX_FILE_BYTES)return fail('Chaque fichier doit être compris entre 1 octet et 8 Mo.',413);
  const name=safeFileName(file.name),ext=fileExt(name);
+ if(voiceContext){const isAudio=['webm','ogg','mp3','m4a','wav','aac','opus','mp4'].includes(ext);if(!isAudio)return fail('La note vocale doit être un fichier audio.',415);if(kind!=='task'&&voiceContext!=='brief')return fail('Contexte vocal réservé aux tâches ponctuelles.',400);if(voiceContext==='submission'&&purpose!=='delivery')return fail('Une note de livraison doit être déposée par l’exécutant.',400);if(['brief','correction'].includes(voiceContext)&&purpose!=='reference')return fail('Une note du demandeur doit être déposée en référence.',400);if(voiceContext==='correction'&&(access.task.created_by!==user.person_id||access.task.status!=='submitted'))return fail('Seul le demandeur peut joindre une note de correction à un travail soumis.',403);}
  if(!FILE_EXTENSIONS.has(ext))return fail('Type de fichier non pris en charge. Images, PDF, Office, ZIP et fichiers graphiques sont acceptés.',415);
  const existing=await env.DB.prepare('SELECT count(*) AS n,COALESCE(sum(size),0) AS total FROM task_attachments WHERE task_kind=? AND task_id=?').bind(kind,taskId).first();
  if(Number(existing.n)>=MAX_FILE_COUNT)return fail('12 pièces jointes maximum par tâche.',409);
@@ -293,9 +295,9 @@ async function taskFileUpload(env,user,req){
  const id=uuid(),key=`gw-task-file/${kind}/${taskId}/${purpose}/${id}`,stamp=now();
  const buffer=await file.arrayBuffer();
  await env.TASK_FILES.put(key,buffer);
- try{await env.DB.prepare('INSERT INTO task_attachments(id,task_id,task_kind,filename,mime_type,size,storage_key,uploader_id,created_at,purpose) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id,taskId,kind,name,mime,file.size,key,user.person_id,stamp,purpose).run();}
+ try{await env.DB.prepare('INSERT INTO task_attachments(id,task_id,task_kind,filename,mime_type,size,storage_key,uploader_id,created_at,purpose,voice_context) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(id,taskId,kind,name,mime,file.size,key,user.person_id,stamp,purpose,voiceContext||null).run();}
  catch(e){await env.TASK_FILES.delete(key).catch(()=>{});throw e;}
- return json({attachment:attachmentPublic({id,task_id:taskId,task_kind:kind,filename:name,mime_type:mime,size:file.size,uploader_id:user.person_id,created_at:stamp,purpose})},201);
+ return json({attachment:attachmentPublic({id,task_id:taskId,task_kind:kind,filename:name,mime_type:mime,size:file.size,uploader_id:user.person_id,created_at:stamp,purpose,voice_context:voiceContext||null})},201);
 }
 async function taskFileAccess(env,user,id,method){
  if(!/^[a-f0-9-]{25,80}$/.test(id))return fail('Pièce jointe invalide.',400);
@@ -446,19 +448,24 @@ async function operate(db,user,req,env,ctx){const b=await readBody(req),op=b.op|
  if(type==='task_patch'){
   const id=String(op.id||op.task?.id||''),patch=op.patch||op.task||{};
   const t=await db.prepare('SELECT * FROM tasks WHERE id=?').bind(id).first();if(!t)return fail('Tâche introuvable.',404);
-  const requesterReview=!admin&&t.created_by===user.person_id&&Number(t.bonus_amount)===0&&t.employee_id!==user.person_id;
-  if(!admin&&!requesterReview)return fail('Modification non autorisée.',403);
-  if(requesterReview && (Object.keys(patch).some(k=>!['status','admin_note'].includes(k))||!['approved','changes_requested'].includes(patch.status)))return fail('Le demandeur peut seulement valider ou demander une correction.',403);
+  const requester=t.created_by===user.person_id;
+  const reviewing=Object.prototype.hasOwnProperty.call(patch,'status')&&patch.status!==t.status&&['approved','changes_requested'].includes(patch.status);
+  if(reviewing&&!requester)return fail('Seul le demandeur de la tâche peut la valider ou demander une modification.',403);
+  if(!admin&&!requester)return fail('Modification non autorisée.',403);
+  if(!admin&&(!reviewing||Object.keys(patch).some(k=>!['status','admin_note'].includes(k))))return fail('Le demandeur peut seulement valider ou demander une modification.',403);
+  if(reviewing&&Object.keys(patch).some(k=>!['status','admin_note','bonus_override'].includes(k)))return fail('Une validation ne peut pas modifier les autres informations de la tâche.',403);
+  if(patch.status!==undefined&&patch.status!==t.status&&!reviewing)return fail('Transition d’état non autorisée.',403);
+  if(reviewing&&patch.status==='approved'&&patch.bonus_override&&!admin)return fail('Dérogation de prime réservée à un administrateur.',403);
   const v=validateTask({...t,...patch});const person=await db.prepare('SELECT id,role,is_superadmin FROM people WHERE id=? AND active=1').bind(v.employee_id).first();if(!person)return fail('Destinataire invalide.',404);
   if(v.bonus_amount>0&&(person.role!=='employee'||person.is_superadmin))return fail('Prime réservée à un employé.',403);
   const reassign=v.employee_id!==t.employee_id;const personal=safeText(patch.assignment_message??t.assignment_message,800);let status=t.status, submitted_at=t.submitted_at,client_submitted_at=t.client_submitted_at,employee_note=t.employee_note,admin_note=t.admin_note,approved_at=t.approved_at,bonus_awarded=t.bonus_awarded,bonus_override=t.bonus_override;
   if(reassign){status='todo';submitted_at=null;client_submitted_at=null;employee_note='';admin_note='';approved_at=null;bonus_awarded=0;bonus_override=0;}
   else if(patch.status==='approved'){
-   if(t.status!=='submitted'&&t.status!=='approved')return fail('La tâche doit être soumise avant validation.',409);status='approved';approved_at=t.approved_at||stamp;bonus_override=patch.bonus_override?1:0;bonus_awarded=(t.submitted_at && (t.submitted_at<=v.bonus_before||bonus_override))?v.bonus_amount:0;admin_note='';
+   if(t.status!=='submitted')return fail('La tâche doit être soumise avant validation.',409);status='approved';approved_at=t.approved_at||stamp;bonus_override=admin&&patch.bonus_override?1:0;bonus_awarded=(t.submitted_at && (t.submitted_at<=v.bonus_before||bonus_override))?v.bonus_amount:0;admin_note='';
   } else if(patch.status==='changes_requested'){
-   if(t.status!=='submitted')return fail('La tâche n’est pas soumise.',409);status='changes_requested';admin_note=safeText(patch.admin_note,3000);if(!admin_note)return fail('Commentaire obligatoire.');bonus_awarded=0;bonus_override=0;approved_at=null;
+   if(t.status!=='submitted')return fail('La tâche n’est pas soumise.',409);status='changes_requested';admin_note=safeText(patch.admin_note,3000);if(!admin_note){const voice=await db.prepare("SELECT id FROM task_attachments WHERE task_kind='task' AND task_id=? AND purpose='reference' AND voice_context='correction' AND uploader_id=? AND created_at>=? LIMIT 1").bind(id,user.person_id,t.submitted_at||'').first();if(!voice)return fail('Ajoute un commentaire ou une note vocale pour demander une modification.',400);admin_note='🎙️ Consignes vocales jointes.';}bonus_awarded=0;bonus_override=0;approved_at=null;
   }else if(t.status==='approved'&&(v.bonus_amount!==t.bonus_amount||v.bonus_before!==t.bonus_before)){bonus_awarded=(t.submitted_at&&(t.submitted_at<=v.bonus_before||bonus_override))?v.bonus_amount:0;}
-  await db.prepare(`UPDATE tasks SET title=?,description=?,employee_id=?,due_at=?,priority=?,bonus_amount=?,bonus_before=?,status=?,submitted_at=?,client_submitted_at=?,employee_note=?,admin_note=?,approved_at=?,bonus_awarded=?,bonus_override=?,updated_at=?,assignment_message=?,brief_text=?,instructions=? WHERE id=?`).bind(v.title,v.description,v.employee_id,v.due_at,v.priority,v.bonus_amount,v.bonus_before,status,submitted_at,client_submitted_at,employee_note,admin_note,approved_at,bonus_awarded,bonus_override,stamp,personal,v.brief_text,v.instructions,id).run();return json({ok:true});}
+  await db.prepare(`UPDATE tasks SET title=?,description=?,employee_id=?,due_at=?,priority=?,bonus_amount=?,bonus_before=?,status=?,submitted_at=?,client_submitted_at=?,employee_note=?,admin_note=?,approved_at=?,bonus_awarded=?,bonus_override=?,updated_at=?,assignment_message=?,brief_text=?,instructions=? WHERE id=?`).bind(v.title,v.description,v.employee_id,v.due_at,v.priority,v.bonus_amount,v.bonus_before,status,submitted_at,client_submitted_at,employee_note,admin_note,approved_at,bonus_awarded,bonus_override,stamp,personal,v.brief_text,v.instructions,id).run();if(reviewing)await createV16Notice(db,env,ctx,{recipient:t.employee_id,actor:user.person_id,kind:'task',resourceId:id,title:status==='approved'?'Travail validé':'Modification demandée',message:status==='approved'?'La tâche « '+safeText(t.title,110)+' » a été validée par le demandeur.':(admin_note||'Une modification est demandée pour « '+safeText(t.title,110)+' ».')});return json({ok:true});}
  if(type==='start_task'||type==='submit_task'){
   const id=String(op.id||'');const t=await db.prepare('SELECT * FROM tasks WHERE id=? AND employee_id=?').bind(id,user.person_id).first();if(!t)return fail('Tâche non autorisée.',403);
   if(type==='start_task'){

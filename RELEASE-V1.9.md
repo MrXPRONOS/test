@@ -25,6 +25,8 @@ La personne qui demande le travail choisit un designer, renseigne un titre et l'
 
 ## Déploiement
 
+**Statut : effectué et confirmé** le 7 décembre 2026 (Cloudflare Pages `gw-suivi`, déploiement `34c611b4-6ae7-4810-9033-59c711556418`). Les étapes ci-dessous sont les instructions pour une autre base ou une nouvelle installation ; ne pas réexécuter la migration déjà appliquée sur la base de production.
+
 1. Créer un namespace KV privé et lier au projet Pages sous `TASK_FILES`.
 2. Appliquer **une seule fois** `cloudflare/migration-v1.9.sql` à la base D1.
 3. Déployer `_worker.js` reconstruit depuis `python cloudflare/build-bundle.py`.

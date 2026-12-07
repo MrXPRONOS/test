@@ -1,0 +1,16 @@
+const fs=require('fs'),vm=require('node:vm'),assert=require('assert/strict');
+const src=fs.readFileSync(__dirname+'/app.js','utf8').replace(/boot\(\)\.catch\([\s\S]*?\);\s*$/,'');
+for(const role of ['employee','admin','superadmin']){
+ let html='';const root={set innerHTML(x){html=x},get innerHTML(){return html}};
+ const doc={querySelector:s=>s==='#app'?root:null,body:{append(){},classList:{toggle(){}}},createElement:()=>({append(){},replaceChildren(){},remove(){},style:{}}),addEventListener(){},hidden:false};
+ const sandbox={document:doc,window:{GW_CONFIG:{cloudflareApi:true},addEventListener(){},scrollTo(){}},navigator:{onLine:true,clipboard:{writeText:async()=>{}}},localStorage:{getItem(){return null},setItem(){},removeItem(){}},crypto:require('crypto').webcrypto,Date,Intl,Promise,JSON,String,Number,Boolean,Math,Array,Object,Set,URL,URLSearchParams,console,confirm(){return true},setTimeout(){},setInterval(){},indexedDB:undefined};
+ const ctx=vm.createContext(sandbox);vm.runInContext(src,ctx);
+ vm.runInContext(`app.ready=true;app.session={user:{id:'u'},access_token:'valid'};app.meId='reviewer';app.people=[{id:'reviewer',user_id:'u',name:'Demandeur',role:'${role}',active:1},{id:'doer',name:'Designer',role:'employee',active:1},{id:'outsider',name:'Autre',role:'admin',active:1}];app.tasks=[{id:'task-001',title:'Créer visuel',description:'Description',employee_id:'doer',created_by:'reviewer',due_at:new Date(Date.now()+86400000).toISOString(),priority:'normal',bonus_amount:1500,status:'submitted'}];app.attachments=[{id:'voice-1',task_id:'task-001',task_kind:'task',filename:'note-vocale.ogg',mime_type:'audio/ogg',voice_context:'submission',size:12345,purpose:'delivery',uploader_id:'doer'}];app.view='tasks';app.scope='sent';render();`,ctx);
+ assert(html.includes('data-action="approve"'),'Creator must see approve');assert(html.includes('data-action="reject"'),'Creator must see changes');assert(html.includes('data-action="voice-play"'),'Audio playback available');assert(html.includes('Note de livraison'),'Voice note is labeled');
+ vm.runInContext('app.meId="doer";app.scope="received";render()',ctx);assert(!html.includes('data-action="approve"'),'Executor cannot approve');assert(!html.includes('data-action="reject"'),'Executor cannot demand change');
+ vm.runInContext('app.meId="outsider";app.scope="all";render()',ctx);assert(!html.includes('data-action="approve"'),'Unrelated admin cannot approve');assert(!html.includes('data-action="reject"'),'Unrelated admin cannot request revision');
+ vm.runInContext('app.meId="doer";app.modal={type:"submit",id:"task-001"};render()',ctx);assert(html.includes('voice-start')&&html.includes('voice-audio-file'),'Voice in submit modal');
+ vm.runInContext('app.meId="reviewer";app.modal={type:"reject",id:"task-001"};render()',ctx);assert(html.includes('Note vocale de correction')&&html.includes('admin_note'),'Voice in revision modal');assert(!html.includes('required placeholder="Explique précisément'),'Text correction optional with voice');
+ vm.runInContext('app.modal={type:"task"};render()',ctx);assert(html.includes('Note vocale pour expliquer la mission'),'Voice in task creation');
+ console.log('PASS V1.11 UI '+role+' requester-only controls and voice forms');
+}

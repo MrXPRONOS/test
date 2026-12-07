@@ -1,0 +1,21 @@
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+const sql=readFileSync(new URL('./cloudflare/schema.sql',import.meta.url),'utf8');
+// Rebuild only the attachment table in the in-memory fixture to model V1.10.
+const old=sql.replace(/,\n voice_context TEXT CHECK\(voice_context IS NULL OR voice_context IN \('brief','submission','correction'\)\)/,'');
+assert.notEqual(old,sql,'Schema must contain new voice field');
+const db=new DatabaseSync(':memory:');db.exec(old);
+const p='person-001',t='task-001',fid='attach-001';
+db.prepare('INSERT INTO people(id,name,email,role) VALUES(?,?,?,?)').run(p,'Original','original@example.test','employee');
+db.prepare('INSERT INTO tasks(id,title,employee_id,due_at,bonus_before,created_by) VALUES(?,?,?,?,?,?)').run(t,'Visuel',p,new Date(Date.now()+10000000).toISOString(),new Date(Date.now()+10000000).toISOString(),p);
+db.prepare('INSERT INTO task_attachments(id,task_id,task_kind,filename,mime_type,size,storage_key,uploader_id,created_at,purpose) VALUES(?,?,?,?,?,?,?,?,?,?)').run(fid,t,'task','original.pdf','application/pdf',120,'original-key',p,new Date().toISOString(),'delivery');
+db.exec(readFileSync(new URL('./cloudflare/migration-v1.11.sql',import.meta.url),'utf8'));
+assert(db.prepare('PRAGMA table_info(task_attachments)').all().some(x=>x.name==='voice_context'));
+assert(db.prepare('PRAGMA index_list(task_attachments)').all().some(x=>x.name==='idx_task_voice_context'));
+const existing=db.prepare('SELECT filename,purpose,voice_context FROM task_attachments WHERE id=?').get(fid);
+assert.equal(existing.filename,'original.pdf');assert.equal(existing.purpose,'delivery');assert.equal(existing.voice_context,null);
+assert.equal(db.prepare('SELECT COUNT(*) n FROM tasks').get().n,1);
+assert.equal(db.prepare('SELECT COUNT(*) n FROM people').get().n,1);
+assert.throws(()=>db.prepare('UPDATE task_attachments SET voice_context=? WHERE id=?').run('administrator',fid),/CHECK constraint failed/);
+console.log('PASS V1.11 migration: existing tasks, attachments and original byte metadata preserved; voice contexts constrained.');

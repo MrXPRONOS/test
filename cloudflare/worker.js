@@ -261,21 +261,24 @@ const FILE_EXTENSIONS = new Set(['png','jpg','jpeg','webp','gif','pdf','doc','do
 const IMAGE_EXTENSIONS = new Set(['png','jpg','jpeg','webp','gif']);
 function safeFileName(value){return String(value||'fichier').split(/[\\/]/).pop().replace(/[\x00-\x1f\x7f"<>]/g,'_').trim().slice(0,145) || 'fichier';}
 function fileExt(name){return String(name).split('.').pop().toLowerCase();}
-function attachmentPublic(a){return {id:a.id,task_id:a.task_id,task_kind:a.task_kind,filename:a.filename,mime_type:a.mime_type,size:a.size,created_at:a.created_at,uploader_id:a.uploader_id};}
+function attachmentPublic(a){return {id:a.id,task_id:a.task_id,task_kind:a.task_kind,filename:a.filename,mime_type:a.mime_type,size:a.size,created_at:a.created_at,uploader_id:a.uploader_id,purpose:a.purpose||'reference'};}
 async function attachmentTask(db,user,kind,taskId){
  if(!['task','permanent'].includes(kind)||!/^[0-9a-zA-Z-]{8,100}$/.test(String(taskId||'')))return null;
  const table=kind==='task'?'tasks':'permanent_tasks';
- const task=await db.prepare(`SELECT id,created_by,employee_id FROM ${table} WHERE id=?`).bind(taskId).first();
+ const task=await db.prepare(`SELECT id,created_by,employee_id,status FROM ${table} WHERE id=?`).bind(taskId).first();
  if(!task)return null;
  const canRead=['admin','superadmin'].includes(user.role)||task.created_by===user.person_id||task.employee_id===user.person_id;
- return canRead?{task,canEdit:['admin','superadmin'].includes(user.role)||task.created_by===user.person_id}:null;
+ return canRead?{task,canEdit:['admin','superadmin'].includes(user.role)||task.created_by===user.person_id,canDeliver:kind==='task'&&task.employee_id===user.person_id&&['todo','in_progress','changes_requested'].includes(task.status)}:null;
 }
 async function taskFileUpload(env,user,req){
  if(!env.TASK_FILES)return fail('Stockage des fichiers indisponible. Réessaie plus tard.',503);
- const url=new URL(req.url),kind=url.searchParams.get('kind'),taskId=url.searchParams.get('id');
+ const url=new URL(req.url),kind=url.searchParams.get('kind'),taskId=url.searchParams.get('id'),purpose=url.searchParams.get('purpose')||'reference';
+ if(!['reference','delivery'].includes(purpose))return fail('Catégorie de fichier invalide.',400);
+ if(purpose==='delivery'&&kind!=='task')return fail('Les livrables sont réservés aux tâches ponctuelles.',400);
  const access=await attachmentTask(env.DB,user,kind,taskId);
  if(!access)return fail('Tâche inaccessible.',403);
- if(!access.canEdit)return fail('Seul le demandeur ou un administrateur peut joindre des fichiers.',403);
+ if(purpose==='reference'&&!access.canEdit)return fail('Seul le demandeur ou un administrateur peut joindre des fichiers de référence.',403);
+ if(purpose==='delivery'&&!access.canDeliver)return fail('Seul le destinataire peut déposer un livrable avant la soumission.',403);
  const length=Number(req.headers.get('content-length')||0);
  if(length>MAX_FILE_BYTES+200000)return fail('Fichier trop volumineux (8 Mo maximum).',413);
  const body=await req.formData(),file=body.get('file');
@@ -287,12 +290,12 @@ async function taskFileUpload(env,user,req){
  if(Number(existing.n)>=MAX_FILE_COUNT)return fail('12 pièces jointes maximum par tâche.',409);
  if(Number(existing.total)+file.size>MAX_TASK_FILE_BYTES)return fail('Total des pièces jointes limité à 48 Mo par tâche.',413);
  const mime=String(file.type||'application/octet-stream').slice(0,120);
- const id=uuid(),key=`gw-task-file/${kind}/${taskId}/${id}`,stamp=now();
+ const id=uuid(),key=`gw-task-file/${kind}/${taskId}/${purpose}/${id}`,stamp=now();
  const buffer=await file.arrayBuffer();
  await env.TASK_FILES.put(key,buffer);
- try{await env.DB.prepare('INSERT INTO task_attachments(id,task_id,task_kind,filename,mime_type,size,storage_key,uploader_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)').bind(id,taskId,kind,name,mime,file.size,key,user.person_id,stamp).run();}
+ try{await env.DB.prepare('INSERT INTO task_attachments(id,task_id,task_kind,filename,mime_type,size,storage_key,uploader_id,created_at,purpose) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id,taskId,kind,name,mime,file.size,key,user.person_id,stamp,purpose).run();}
  catch(e){await env.TASK_FILES.delete(key).catch(()=>{});throw e;}
- return json({attachment:attachmentPublic({id,task_id:taskId,task_kind:kind,filename:name,mime_type:mime,size:file.size,uploader_id:user.person_id,created_at:stamp})},201);
+ return json({attachment:attachmentPublic({id,task_id:taskId,task_kind:kind,filename:name,mime_type:mime,size:file.size,uploader_id:user.person_id,created_at:stamp,purpose})},201);
 }
 async function taskFileAccess(env,user,id,method){
  if(!/^[a-f0-9-]{25,80}$/.test(id))return fail('Pièce jointe invalide.',400);
@@ -301,7 +304,9 @@ async function taskFileAccess(env,user,id,method){
  const access=await attachmentTask(env.DB,user,f.task_kind,f.task_id);
  if(!access)return fail('Accès refusé à ce fichier.',403);
  if(method==='DELETE'){
-  if(!access.canEdit)return fail('Suppression réservée au demandeur ou à un administrateur.',403);
+  const admin=['admin','superadmin'].includes(user.role);
+  const ownerCanDeleteDelivery=f.purpose==='delivery'&&f.uploader_id===user.person_id&&access.canDeliver;
+  if(!admin&&!(f.purpose==='reference'&&access.canEdit)&&!ownerCanDeleteDelivery)return fail('Suppression non autorisée pour ce livrable.',403);
   if(!env.TASK_FILES)return fail('Stockage temporairement indisponible.',503);
   await env.TASK_FILES.delete(f.storage_key);
   await env.DB.prepare('DELETE FROM task_attachments WHERE id=?').bind(id).run();
@@ -341,7 +346,7 @@ async function snapshot(db,user){
  let attachments=[];
  for(const [kind,items] of [['task',tasks],['permanent',permanent]]){
   const visibleIds=items.map(t=>t.id);
-  for(let start=0;start<visibleIds.length;start+=75){const ids=visibleIds.slice(start,start+75);const query=`SELECT id,task_id,task_kind,filename,mime_type,size,created_at,uploader_id FROM task_attachments WHERE task_kind=? AND task_id IN (${ids.map(()=>'?').join(',')}) ORDER BY created_at ASC`;
+  for(let start=0;start<visibleIds.length;start+=75){const ids=visibleIds.slice(start,start+75);const query=`SELECT id,task_id,task_kind,filename,mime_type,size,created_at,uploader_id,purpose FROM task_attachments WHERE task_kind=? AND task_id IN (${ids.map(()=>'?').join(',')}) ORDER BY created_at ASC`;
    attachments.push(...(await db.prepare(query).bind(kind,...ids).all()).results);
   }
  }
@@ -458,8 +463,14 @@ async function operate(db,user,req,env,ctx){const b=await readBody(req),op=b.op|
   const id=String(op.id||'');const t=await db.prepare('SELECT * FROM tasks WHERE id=? AND employee_id=?').bind(id,user.person_id).first();if(!t)return fail('Tâche non autorisée.',403);
   if(type==='start_task'){
    if(t.status==='in_progress')return json({ok:true});if(!['todo','changes_requested'].includes(t.status))return fail('Transition refusée.',409);await db.prepare("UPDATE tasks SET status='in_progress',updated_at=? WHERE id=? AND status IN ('todo','changes_requested')").bind(stamp,id).run();return json({ok:true});}
-  const note=safeText(op.note,3000);if(!note)return fail('Compte rendu obligatoire.');if(t.status==='submitted'&&t.employee_note===note)return json({ok:true});if(!['todo','in_progress','changes_requested'].includes(t.status))return fail('Cette tâche n’accepte plus de soumission.',409);
-  let clientTime=null;try{clientTime=dateISO(op.clientTime);}catch{};await db.prepare("UPDATE tasks SET status='submitted',submitted_at=?,client_submitted_at=?,employee_note=?,updated_at=? WHERE id=? AND status IN ('todo','in_progress','changes_requested')").bind(stamp,clientTime,note,stamp,id).run();return json({ok:true});}
+  const note=safeText(op.note,3000);
+  // Compatibilité : une ancienne soumission hors ligne pouvait avoir une note mais pas la case « fait ».
+  if(op.done!==true&&!note)return fail('Coche « C’est fait » pour soumettre le travail.',400);
+  if(t.status==='submitted'&&t.employee_note===note)return json({ok:true});
+  if(!['todo','in_progress','changes_requested'].includes(t.status))return fail('Cette tâche n’accepte plus de soumission.',409);
+  let clientTime=null;try{clientTime=dateISO(op.clientTime);}catch{};await db.prepare("UPDATE tasks SET status='submitted',submitted_at=?,client_submitted_at=?,employee_note=?,updated_at=? WHERE id=? AND status IN ('todo','in_progress','changes_requested')").bind(stamp,clientTime,note,stamp,id).run();
+  await createV16Notice(db,env,ctx,{recipient:t.created_by,actor:user.person_id,kind:'task',resourceId:id,title:'Travail livré pour validation',message:'La mission « '+safeText(t.title,110)+' » est prête. Ouvre la tâche pour consulter les fichiers livrables et la valider.'});
+  return json({ok:true});}
  return fail('Opération inconnue.',400);
 }
 async function reinviteEmployee(db,req){

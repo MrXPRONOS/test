@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 130),
   description TEXT NOT NULL DEFAULT '',
   assignment_message TEXT NOT NULL DEFAULT '',
+  brief_text TEXT NOT NULL DEFAULT '',
+  instructions TEXT NOT NULL DEFAULT '',
   employee_id TEXT NOT NULL REFERENCES people(id),
   created_by TEXT REFERENCES people(id),
   due_at TEXT NOT NULL,
@@ -109,6 +111,8 @@ CREATE TABLE IF NOT EXISTS permanent_tasks (
  created_by TEXT NOT NULL REFERENCES people(id),
  priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('low','normal','high')),
  assignment_message TEXT NOT NULL DEFAULT '',
+ brief_text TEXT NOT NULL DEFAULT '',
+ instructions TEXT NOT NULL DEFAULT '',
  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused')),
  last_update_at TEXT,
  created_at TEXT NOT NULL,
@@ -150,3 +154,19 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 CREATE INDEX IF NOT EXISTS idx_push_person ON push_subscriptions(person_id);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_people_username_unique ON people(username COLLATE NOCASE) WHERE username IS NOT NULL AND username<>'';
+
+-- V1.9 : nouvelle base uniquement.
+-- GW Suivi V1.9: fichiers privés intégrés aux tâches, texte exact et consignes.
+-- Appliquer UNE SEULE FOIS sur la base existante, avant de déployer le nouveau Worker.
+CREATE TABLE IF NOT EXISTS task_attachments (
+ id TEXT PRIMARY KEY,
+ task_id TEXT NOT NULL,
+ task_kind TEXT NOT NULL CHECK(task_kind IN ('task','permanent')),
+ filename TEXT NOT NULL,
+ mime_type TEXT NOT NULL,
+ size INTEGER NOT NULL CHECK(size BETWEEN 1 AND 8388608),
+ storage_key TEXT NOT NULL UNIQUE,
+ uploader_id TEXT NOT NULL REFERENCES people(id),
+ created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_attachments ON task_attachments(task_kind,task_id,created_at);

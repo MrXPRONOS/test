@@ -1,0 +1,11 @@
+import {DatabaseSync} from 'node:sqlite';import {readFileSync} from 'node:fs';import assert from 'node:assert/strict';
+const d=new DatabaseSync(':memory:');const schema=readFileSync(new URL('./cloudflare/schema.sql',import.meta.url),'utf8');
+const oldSchema=schema.replace(" created_at TEXT NOT NULL,\n purpose TEXT NOT NULL DEFAULT 'reference' CHECK(purpose IN ('reference','delivery'))\n);\nCREATE INDEX IF NOT EXISTS idx_task_attachments", " created_at TEXT NOT NULL\n);\nCREATE INDEX IF NOT EXISTS idx_task_attachments").replace("CREATE INDEX IF NOT EXISTS idx_task_attachments_purpose ON task_attachments(task_kind,task_id,purpose,created_at);\n",'');
+d.exec(oldSchema);d.prepare("INSERT INTO people(id,name,email,role) VALUES(?,?,?,?)").run('existing','Existing staff','staff@example.org','employee');d.prepare("INSERT INTO tasks(id,title,employee_id,due_at,bonus_before) VALUES(?,?,?,?,?)").run('t1','Existing task','existing','2027-01-01','2027-01-01');
+d.prepare('INSERT INTO task_attachments(id,task_id,task_kind,filename,mime_type,size,storage_key,uploader_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)').run('file-1','t1','task','old-file.png','image/png',12,'kv/ref','existing','2026-12-07');
+d.exec(readFileSync(new URL('./cloudflare/migration-v1.10.sql',import.meta.url),'utf8'));
+assert.equal(d.prepare("SELECT purpose FROM task_attachments WHERE id='file-1'").get().purpose,'reference');
+assert.equal(d.prepare("SELECT count(*) n FROM tasks").get().n,1);assert.equal(d.prepare("SELECT count(*) n FROM people").get().n,1);
+assert(d.prepare("PRAGMA index_list(task_attachments)").all().some(v=>v.name==='idx_task_attachments_purpose'));
+assert.throws(()=>d.prepare('UPDATE task_attachments SET purpose=? WHERE id=?').run('unknown','file-1'),/CHECK/);
+console.log('PASS V1.10 migration: existing files remain references and tasks preserved.');

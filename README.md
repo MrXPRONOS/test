@@ -1,8 +1,8 @@
-# GW Suivi — Greatness Winner · V1.8
+# GW Suivi — Greatness Winner · V1.9
 
 Application PWA de gestion des employés, tâches, responsabilités permanentes, incidents et notifications. Déploiement : **https://gw-suivi.pages.dev**. GitHub : **https://github.com/MrXPRONOS/test**.
 
-**État de publication :** V1.8 **déployée avec succès** sur Cloudflare Pages le 6 décembre 2026 (projet `gw-suivi`, domaine `gw-suivi.pages.dev`, déploiement `1900c58a-48c6-430d-b393-1b0034da9b35`). La migration additive V1.8 a été appliquée dans D1 et les quatre membres existants sont conservés. Les essais sur navigateur et les livraisons Push réelles sur les différents appareils restent à vérifier.
+**État de publication :** V1.9 en publication (le 7 décembre 2026). V1.8 **déployée avec succès** sur Cloudflare Pages le 6 décembre 2026 (projet `gw-suivi`, domaine `gw-suivi.pages.dev`, déploiement `1900c58a-48c6-430d-b393-1b0034da9b35`). La migration additive V1.8 a été appliquée dans D1 et les quatre membres existants sont conservés. Les essais sur navigateur et les livraisons Push réelles sur les différents appareils restent à vérifier.
 
 
 
@@ -98,3 +98,18 @@ Le test WebPush signe le JWT ES256 et **déchiffre réellement** le message `aes
 ## Organisation et sécurité
 
 Rôles : Super administrateur, administrateur, employé. Tous peuvent confier une tâche à un collègue ; les primes ponctuelles restent réservées aux administrateurs pour les employés. Chaque incident demeure privé (auteur, personne concernée et administrateurs). Les informations de suivi permanent sont visibles aux membres impliqués et aux administrateurs. Les abonnements Push et coordonnées sont privés, et les règles d'autorisation sont appliquées côté serveur. Les notifications système ne peuvent être garanties contre les restrictions de l'OS et des services Push.
+
+## V1.9 — Pièces jointes et briefs intégrés aux tâches (7 décembre 2026)
+
+- Dans **Créer une tâche** (ponctuelle ou permanente), les demandeurs peuvent renseigner séparément **le texte exact à reproduire**, **les consignes / le plan**, et **ajouter plusieurs fichiers** : images PNG/JPG/WebP/GIF, PDF, Office, TXT/CSV, ZIP, PSD, AI, SVG. L'ajout est facultatif et fait partie du même formulaire.
+- Chaque utilisateur autorisé sur la tâche peut utiliser **Copier le brief** (titre, échéance, description, texte, consignes, message, noms des fichiers). Pour les tâches de design, **Copier le texte exact** reproduit uniquement le texte de la création, sans les métadonnées.
+- Chaque fichier possède **Voir** (images usuelles) et **Télécharger**. Le demandeur et les administrateurs peuvent ajouter et retirer des fichiers ultérieurement, sans recréer la tâche.
+- **Limites** : 8 Mio par fichier, 12 fichiers par tâche, 48 Mio par tâche, formats autorisés contrôlés côté serveur. Aucun code exécutable ni page HTML ne sont acceptés. Les fichiers sont retournés comme **téléchargements** avec un jeton de session et `Cache-Control: no-store` ; aucun lien public ou clé de stockage n'est exposé.
+- **Infrastructure** : table D1 `task_attachments` (métadonnées) + espace Workers KV privé **`gw-suivi-private-attachments-v1`** (contenu binaire), lié au Pages Worker en tant que `TASK_FILES`. L'accès serveur dépend du rôle et de la participation à la tâche. L'API est `/api/files/upload` et `/api/files/{id}` ; le service worker PWA ne cache jamais ces routes.
+- **Pourquoi KV** : Cloudflare R2 n'était pas activé sur le compte pendant cette livraison. Workers KV est adapté à ces références de taille limitée comme solution transitoire, mais il est **éventuellement cohérent** : un fichier peut mettre quelque temps à être disponible sur un autre point du réseau. Le code renvoie alors « réessaie dans quelques instants ». Pour les gros fichiers et volumes réguliers, activer R2, puis migrer les objets en conservant les identifiants de fichiers de D1.
+- **Hors connexion** : les textes des tâches et la liste des fichiers consultés restent visibles depuis le cache applicatif ; les *octets des pièces jointes* ne sont ni conservés dans ce cache ni téléchargeables hors ligne. Une tâche sans fichier peut toujours être créée hors ligne ; si des fichiers sont sélectionnés, la connexion est exigée avant la création pour ne pas perdre silencieusement les références.
+- **Sécurité** : pas de scan antivirus intégré ; ne télécharge que les documents attendus, et ne les exécute pas sans vérification. Les fichiers KV sont privés ; vérification d'accès côté Worker pour les lectures et suppressions. Les comptes et historiques ne sont pas recréés.
+- **Déploiement** : migration additive et **à exécuter une seule fois** `cloudflare/migration-v1.9.sql` dans D1, puis liaison du namespace KV au nom `TASK_FILES`, puis déploiement du nouveau `_worker.js`. Ne pas supprimer ou recréer les tables historiques.
+- **Tests** : `node --experimental-sqlite --no-warnings test-v19-files.mjs` (upload, refus non autorisé, téléchargement, suppression, tâches ponctuelles/permanentes), `node test-v19-ui.cjs` (formulaire et boutons dans les trois rôles), `node --experimental-sqlite --no-warnings test-v19-migration.mjs` (préservation des anciens comptes/tâches). Les tests de profil et les tests des versions précédentes restent disponibles.
+
+**Réserve V1.8 toujours en vigueur** : l'e-mail et le téléphone peuvent être modifiés avec le mot de passe actuel, mais la propriété des nouvelles coordonnées n'est pas encore vérifiée par OTP ; l'intégration d'un service d'envoi et de vérification devra être faite avant de considérer cela comme une authentification forte des coordonnées. Le transfert WhatsApp/e-mail de tâches continue d'ouvrir un message prérempli sans envoi automatique.

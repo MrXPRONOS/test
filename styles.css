@@ -106,3 +106,10 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{ou
 
 /* V1.10 : livraison de fichiers originaux et soumission simplifiée. */
 .delivery-check{border:1px solid #b8dbcd;background:#eef9f2;padding:15px 16px;border-radius:13px;margin:0 0 17px}.delivery-check label{display:flex;align-items:center;gap:10px;color:#205a3d;font-size:13px;cursor:pointer}.delivery-check input{width:19px;height:19px;accent-color:#248455;flex:0 0 auto}.delivery-check small{display:block;margin:8px 0 0 29px;font-size:11px;color:#56816a}.delivery-files{border:1px solid #c0dbf1;background:#f7fbff;padding:13px;border-radius:12px;margin-top:12px}.delivery-files>strong{color:#225c82}.delivery-status{background:#eff8f4;border-left:3px solid #37a06e;color:#206342;border-radius:6px;padding:9px 12px;margin-top:10px;font-size:12px;font-weight:700}@media(max-width:600px){.attached-file{flex-wrap:wrap}.delivery-files{padding:11px}}
+
+/* V1.11 — Enregistreur vocal et écoute privée des notes. */
+.voice-panel{padding:13px 15px;border:1px solid #d6e4f3;border-radius:13px;background:#f7faff;display:flex;flex-direction:column;gap:9px}
+.voice-panel>strong{font-size:13px;color:#214265}.voice-panel .button-row{gap:8px;flex-wrap:wrap}.voice-panel .button-row button{min-height:40px}
+.voice-panel .help-text{margin:0;color:#526b85}.voice-preview audio,.voice-inline-player audio{display:block;width:min(100%,340px);margin-top:5px;height:42px}
+.voice-inline-player{padding:4px 0 0}.attached-file:has(.voice-inline-player:not(:empty)){flex-wrap:wrap}
+@media(max-width:500px){.voice-panel{padding:12px}.voice-panel .button-row{display:flex;flex-wrap:wrap}.voice-panel .button-row button{flex:1 1 120px}}

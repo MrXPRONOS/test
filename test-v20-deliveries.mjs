@@ -1,0 +1,55 @@
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync,writeFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+import {webcrypto,createHash} from 'node:crypto';
+globalThis.crypto ||= webcrypto;
+const root=new URL('.',import.meta.url);
+const src=readFileSync(new URL('cloudflare/worker.js',root),'utf8').replace(/^import \{ ASSETS \} from.*\n/,'');
+const temporary=new URL('cloudflare/worker-test-v20.mjs',root);
+writeFileSync(temporary,'const ASSETS={};\n'+src);
+const worker=(await import(temporary.href+'?'+Date.now())).default;
+const sql=new DatabaseSync(':memory:');sql.exec(readFileSync(new URL('cloudflare/schema.sql',root),'utf8'));
+class Stmt{constructor(s){this.s=s;this.a=[]}bind(...args){this.a=args;return this}first(){return Promise.resolve(this.s.get(...this.a)||null)}all(){return Promise.resolve({results:this.s.all(...this.a)})}run(){return Promise.resolve(this.s.run(...this.a))}}
+const DB={prepare(q){return new Stmt(sql.prepare(q))},async batch(arr){sql.exec('BEGIN');try{const out=[];for(const s of arr)out.push(await s.run());sql.exec('COMMIT');return out}catch(e){sql.exec('ROLLBACK');throw e}}};
+const files=new Map(),TASK_FILES={async put(k,d){files.set(k,Buffer.from(d))},async get(k){const b=files.get(k);return b?b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength):null},async delete(k){files.delete(k)}};
+const env={DB,TASK_FILES};
+async function request(path,{token,method='GET',payload,file}={}){const headers=token?{Authorization:'Bearer '+token}:{};let body;if(file){body=new FormData();body.append('file',new Blob([file.bytes],{type:file.mime}),file.name)}else if(payload!==undefined){headers['Content-Type']='application/json';body=JSON.stringify(payload)}return worker.fetch(new Request('https://gw-suivi.pages.dev'+path,{method,headers,...(body?{body}:{})}),env,{waitUntil(){}})}
+async function json(path,opts){const r=await request(path,opts);return {code:r.status,...await r.json()}}
+const ownerCode='owner-test-v20';const digest=createHash('sha256').update(ownerCode).digest('hex');
+sql.prepare("INSERT INTO settings(key,value) VALUES('setup_code_hash',?)").run(digest);
+let r=await json('/api/auth/signup',{method:'POST',payload:{email:'owner@demo.test',password:'owner-password-secret-123',bootstrapCode:ownerCode}});assert.equal(r.code,201,JSON.stringify(r));
+r=await json('/api/auth/login',{method:'POST',payload:{identifier:'owner@demo.test',password:'owner-password-secret-123'}});assert.equal(r.code,200);const owner=r.access_token;
+const users=[];for(const [name,phone] of [['Designer','+22890000241'],['Autre collaborateur','+22890000242']]){const id=crypto.randomUUID();r=await json('/api/ops',{method:'POST',token:owner,payload:{op:{type:'person_upsert',person:{id,name,phone}}}});assert.equal(r.code,201,JSON.stringify(r));const invite=new URL(r.link).hash.split('=')[1];r=await json('/api/auth/signup',{method:'POST',payload:{inviteToken:invite,password:'employee-password-12345'}});assert.equal(r.code,201);r=await json('/api/auth/login',{method:'POST',payload:{identifier:phone,password:'employee-password-12345'}});assert.equal(r.code,200);users.push({id,token:r.access_token});}
+const [designer,stranger]=users;
+const create=async(name)=>{const id=crypto.randomUUID();const task={id,title:name,description:'Créer un visuel',employee_id:designer.id,due_at:new Date(Date.now()+86400000).toISOString(),priority:'normal',bonus_amount:0};const z=await json('/api/ops',{method:'POST',token:owner,payload:{op:{type:'task_upsert',task}}});assert.equal(z.code,200,JSON.stringify(z));return id};
+const simple=await create('Répondre aux clients');
+r=await json('/api/ops',{method:'POST',token:designer.token,payload:{op:{type:'submit_task',id:simple,note:''}}});assert.equal(r.code,400,'checkbox must be checked');
+r=await json('/api/ops',{method:'POST',token:designer.token,payload:{op:{type:'submit_task',id:simple,note:'',done:true}}});assert.equal(r.code,200,JSON.stringify(r));assert.equal(sql.prepare('SELECT status,employee_note FROM tasks WHERE id=?').get(simple).status,'submitted');assert.equal(sql.prepare('SELECT employee_note FROM tasks WHERE id=?').get(simple).employee_note,'');
+assert.equal(sql.prepare("SELECT COUNT(*) as n FROM notifications WHERE recipient_id=(SELECT id FROM people WHERE is_superadmin=1) AND resource_id=? AND title='Travail livré pour validation'").get(simple).n,1,'Requester is notified');
+r=await json('/api/ops',{method:'POST',token:designer.token,payload:{op:{type:'submit_task',id:simple,note:'',done:true}}});assert.equal(r.code,200,'idempotent submit');
+assert.equal(sql.prepare("SELECT COUNT(*) as n FROM notifications WHERE resource_id=? AND title='Travail livré pour validation'").get(simple).n,1,'No double notification');
+const t=await create('Livrer affiche en HD');
+const bytes=crypto.getRandomValues(new Uint8Array(40005));bytes[0]=0x89;bytes[1]=0x50;bytes[2]=0x4e;bytes[3]=0x47;
+const upload=(token,purpose='delivery',name='affiche-originale.png',data=bytes,mime='image/png')=>request(`/api/files/upload?kind=task&id=${t}&purpose=${purpose}`,{token,method:'POST',file:{name,bytes:data,mime}});
+assert.equal((await upload(owner)).status,403,'Owner cannot impersonate designer uploading deliverable');
+assert.equal((await upload(stranger.token)).status,403,'Colleague cannot upload');
+assert.equal((await upload(designer.token,'reference')).status,403,'Designer cannot create references');
+assert.equal((await upload(designer.token,'unknown')).status,400);
+const uploaded=await upload(designer.token);assert.equal(uploaded.status,201,await uploaded.clone().text());const record=(await uploaded.json()).attachment;
+assert.equal(record.purpose,'delivery');assert.equal(record.size,bytes.length);assert(!JSON.stringify(record).includes('storage_key'));
+const direct=await request('/api/files/'+record.id,{token:owner});assert.equal(direct.status,200);assert.equal(direct.headers.get('content-type'),'application/octet-stream');assert.equal(direct.headers.get('cache-control'),'private, no-store, max-age=0');
+const downloaded=Buffer.from(await direct.arrayBuffer());assert.equal(createHash('sha256').update(downloaded).digest('hex'),createHash('sha256').update(bytes).digest('hex'),'byte-perfect upload/download');
+assert.equal((await request('/api/files/'+record.id,{token:stranger.token})).status,403,'No access for unrelated employee');
+assert.equal((await request('/api/files/'+record.id,{token:designer.token})).status,200,'Designer can download own');
+const snapshot=await json('/api/snapshot',{token:owner});assert.equal(snapshot.code,200);assert.equal(snapshot.attachments.find(f=>f.id===record.id).purpose,'delivery');
+r=await json('/api/ops',{method:'POST',token:designer.token,payload:{op:{type:'submit_task',id:t,note:'Voici le fichier HD.',done:true}}});assert.equal(r.code,200,JSON.stringify(r));
+assert.equal((await request('/api/files/'+record.id,{method:'DELETE',token:designer.token})).status,403,'Designer cannot delete after submission');
+assert.equal((await request('/api/files/'+record.id,{token:owner})).status,200,'Requester downloads after submission');
+const r2=await create('Soumission sans note mais PDF');
+const pdfBytes=Buffer.from('%PDF-1.7\n\0 original PDF data ...\n%%EOF','utf8');
+const file=await request(`/api/files/upload?kind=task&id=${r2}&purpose=delivery`,{method:'POST',token:designer.token,file:{name:'dossier.pdf',mime:'application/pdf',bytes:pdfBytes}});assert.equal(file.status,201);
+const result=(await file.json()).attachment;assert.deepEqual(Buffer.from(await(await request('/api/files/'+result.id,{token:owner})).arrayBuffer()),pdfBytes);
+assert.equal((await json('/api/ops',{token:designer.token,method:'POST',payload:{op:{type:'submit_task',id:r2,note:'',done:true}}})).code,200,'PDF plus checkbox works');
+const previous=await create('Ancien client hors ligne');
+assert.equal((await json('/api/ops',{token:designer.token,method:'POST',payload:{op:{type:'submit_task',id:previous,note:'Ancien message de compte rendu'}}})).code,200,'Old pending submissions still valid');
+console.log('PASS V1.10: checkbox only; optional notes; no-file submission; byte-exact PNG/PDF; delivery roles; private requester downloads; no deletion after submission; requester notice; old offline queue compatibility.');

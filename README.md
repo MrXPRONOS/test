@@ -1,8 +1,18 @@
-# Livraison des travaux — V1.10
+# GW Suivi — Greatness Winner V1.10
 
-Dans **Soumettre le travail**, coche **C’est fait** ; la note et les fichiers sont facultatifs. Un designer peut déposer plusieurs images/PDF/fichiers sources sans dégradation de qualité. Les fichiers livrables apparaissent séparément des modèles et références, avec un bouton de téléchargement accessible au demandeur ou aux administrateurs autorisés. La notification interne avertit l’auteur de la mission. Si les fichiers échouent à l’envoi, la tâche n’est pas marquée comme soumise.
+**Production :** https://gw-suivi.pages.dev — **V1.10 déployée avec succès le 7 décembre 2026**, déploiement Cloudflare Pages `f6643ba9-a249-47de-964a-ba7eec679b32`. Le Worker utilise la base Cloudflare D1 `gw-suivi-production` et le stockage privé KV `gw-suivi-private-attachments-v1`, sans modifier les comptes et tâches existants.
 
-Voir `RELEASE-V1.10.md` pour les limites et la migration additive.
+## Soumettre une tâche avec ou sans livrable
+
+Dans une tâche attribuée à ton compte : cliquer **Soumettre le travail**, cocher **« C’est fait — le travail est terminé »**, puis au besoin ajouter une note et/ou plusieurs fichiers originaux. Le message écrit et les fichiers sont **facultatifs**. Après soumission, la personne qui a demandé le travail voit les **livrables déposés** dans la tâche et peut utiliser **Télécharger** pour récupérer chaque fichier. Le demandeur reçoit une notification interne (et une notification Push si autorisée).
+
+Le transfert binaire n'effectue **aucune conversion, compression ni réduction de résolution**. Le test V1.10 compare les empreintes SHA-256 de fichiers PNG et PDF avant envoi/après téléchargement. Le stockage Cloudflare KV est éventuellement cohérent : dans certains cas un fichier ne sera pas disponible immédiatement depuis une autre région ; réessayer après quelques instants.
+
+**Limites :** 8 Mo par fichier, 12 fichiers et 48 Mo par tâche, fichiers de référence et livrables confondus. La remise de fichiers nécessite Internet. La case « C’est fait » et une note sans fichier peuvent être synchronisées après reconnexion. La migration `cloudflare/migration-v1.10.sql` a **déjà été appliquée en production** : ne pas la rejouer.
+
+**Tests :** `node --experimental-sqlite test-v20-deliveries.mjs`, `node test-v20-ui.cjs` et `node --experimental-sqlite test-v20-migration.mjs`. Les tests antérieurs V1.3–V1.9 restent dans le projet. Les parcours réels entre deux téléphones ou PC restent à valider.
+
+---
 
 # GW Suivi — Greatness Winner · V1.10
 
